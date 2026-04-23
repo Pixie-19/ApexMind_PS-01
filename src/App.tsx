@@ -3,34 +3,23 @@ import { Invoice } from './types/invoice';
 import { VoiceOverlay } from './components/VoiceOverlay';
 import { InvoiceEditor } from './components/InvoiceEditor';
 import { InvoicePreview } from './components/InvoicePreview';
-import { Toaster } from './components/ui/toaster';
 import { 
   Sparkles, 
   LayoutDashboard, 
   Settings, 
   User, 
-  Plus, 
   FileText, 
-  Share2, 
   Download,
   Mic,
   Moon,
-  Sun,
 } from 'lucide-react';
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from './components/ui/card';
-import { Button } from './components/ui/button';
 import {
   generateInvoiceId,
   getFutureDate,
   calculateInvoiceSummary,
   INVOICE_DEFAULTS,
 } from './utils/calculationEngine';
-import { exportInvoiceToPDF, generateShareableLink, copyToClipboard, downloadCSV, generateInvoiceCSV } from './utils/exportUtils';
+import { exportInvoiceToPDF } from './utils/exportUtils';
 import './App.css';
 
 const DEFAULT_INVOICE: Invoice = {
@@ -96,75 +85,106 @@ export default function App() {
     });
   };
 
+  const handleExportPdf = async () => {
+    const previewElement = document.getElementById('invoice-preview');
+
+    if (!previewElement) {
+      return;
+    }
+
+    await exportInvoiceToPDF(previewElement, invoice.invoice_id);
+  };
+
   return (
-    <div className="flex h-screen w-full bg-background text-foreground overflow-hidden font-sans">
-      <aside className="w-16 md:w-20 border-r border-border flex flex-col items-center py-6 gap-8 bg-card/30 backdrop-blur-md">
-        <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center shadow-lg shadow-primary/20">
-          <Sparkles className="text-white w-6 h-6" />
+    <div className="app-shell">
+      <aside className="app-sidebar">
+        <div className="app-sidebar-brand">
+          <Sparkles className="app-sidebar-brand-icon" />
         </div>
-        <nav className="flex flex-col gap-4 flex-1">
-          <Button variant="ghost" size="icon" className="w-12 h-12 rounded-xl bg-primary/10 text-primary">
-            <LayoutDashboard className="w-6 h-6" />
-          </Button>
-          <Button variant="ghost" size="icon" className="w-12 h-12 rounded-xl text-muted-foreground">
-            <FileText className="w-6 h-6" />
-          </Button>
-          <Button variant="ghost" size="icon" className="w-12 h-12 rounded-xl text-muted-foreground">
-            <User className="w-6 h-6" />
-          </Button>
-          <Button variant="ghost" size="icon" className="w-12 h-12 rounded-xl text-muted-foreground">
-            <Settings className="w-6 h-6" />
-          </Button>
+        <nav className="app-sidebar-nav" aria-label="Primary">
+          <button type="button" className="app-icon-button is-active" aria-label="Dashboard">
+            <LayoutDashboard className="app-icon" />
+          </button>
+          <button type="button" className="app-icon-button" aria-label="Invoices">
+            <FileText className="app-icon" />
+          </button>
+          <button type="button" className="app-icon-button" aria-label="Customers">
+            <User className="app-icon" />
+          </button>
+          <button type="button" className="app-icon-button" aria-label="Settings">
+            <Settings className="app-icon" />
+          </button>
         </nav>
-        <Button variant="ghost" size="icon" className="w-12 h-12 rounded-xl text-muted-foreground">
-          <Moon className="w-6 h-6" />
-        </Button>
+        <button type="button" className="app-icon-button" aria-label="Theme">
+          <Moon className="app-icon" />
+        </button>
       </aside>
 
-      <main className="flex-1 flex flex-col overflow-hidden relative">
-        <header className="h-16 border-b border-border flex items-center justify-between px-6 bg-card/20 backdrop-blur-sm z-10">
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold tracking-tight">Invoice<span className="text-primary">Forge</span></h1>
-            <div className="ml-4 px-2 py-0.5 bg-primary/10 text-primary text-[10px] uppercase font-bold rounded tracking-wider border border-primary/20">Pro</div>
+      <main className="app-main">
+        <header className="app-header">
+          <div className="app-title-row">
+            <h1 className="app-brand">
+              Invoice<span>Forge</span>
+            </h1>
+            <span className="app-pro-badge">Pro</span>
           </div>
-          <div className="flex items-center gap-3">
-            <div className="hidden md:flex bg-secondary/50 p-1 rounded-lg border border-border mr-4">
-              <Button variant={activeTab === 'editor' ? 'default' : 'ghost'} size="sm" onClick={() => setActiveTab('editor')}>Editor</Button>
-              <Button variant={activeTab === 'preview' ? 'default' : 'ghost'} size="sm" onClick={() => setActiveTab('preview')}>Preview</Button>
+          <div className="app-header-actions">
+            <div className="app-layout-switcher" role="tablist" aria-label="Layout">
+              <button
+                type="button"
+                className={`app-layout-button ${activeTab === 'editor' ? 'is-selected' : ''}`}
+                onClick={() => setActiveTab('editor')}
+              >
+                Editor
+              </button>
+              <button
+                type="button"
+                className={`app-layout-button ${activeTab === 'preview' ? 'is-selected' : ''}`}
+                onClick={() => setActiveTab('preview')}
+              >
+                Preview
+              </button>
             </div>
-            <Button size="sm" className="bg-primary hover:bg-primary/90 text-white gap-2" onClick={() => setIsVoiceActive(true)}>
-              <Mic className="w-4 h-4" />
+
+            <button type="button" className="app-primary-button" onClick={() => setIsVoiceActive(true)}>
+              <Mic className="app-button-icon" />
               <span>Voice</span>
-            </Button>
-            <Button variant="outline" size="sm" className="hidden sm:flex gap-2" onClick={() => exportInvoiceToPDF('invoice-preview')}>
-              <Download className="w-4 h-4" />
+            </button>
+
+            <button type="button" className="app-secondary-button" onClick={() => { void handleExportPdf(); }}>
+              <Download className="app-button-icon" />
               <span>Export</span>
-            </Button>
+            </button>
           </div>
         </header>
 
-        <div className="flex-1 overflow-hidden p-6 relative">
-          <div className="h-full flex gap-6 overflow-hidden">
-            <div className={`flex-1 flex flex-col gap-4 ${activeTab === 'preview' ? 'hidden md:flex max-w-sm lg:max-w-md' : 'flex'}`}>
-              <Card className="flex-1 border-border/50 bg-card/40 backdrop-blur-md flex flex-col overflow-hidden shadow-none">
-                <CardHeader className="py-4 px-6 border-b border-border/50 shrink-0">
-                   <CardTitle className="text-lg">Invoice Details</CardTitle>
-                </CardHeader>
-                <CardContent className="flex-1 overflow-y-auto p-4 scrollbar-hide">
+        <div className="app-content">
+          <div className="app-panels">
+            <section className={`app-editor-column ${activeTab === 'preview' ? 'mobile-hidden preview-focused' : ''}`}>
+              <div className="panel-surface panel-surface-editor">
+                <div className="panel-header">Invoice Details</div>
+                <div className="panel-content panel-scrollbar">
                   <InvoiceEditor invoice={invoice} onChange={setInvoice} />
-                </CardContent>
-              </Card>
-            </div>
-            <div className={`flex-[1.5] flex flex-col gap-4 ${activeTab === 'editor' ? 'hidden md:flex' : 'flex'}`}>
-               <Card className="flex-1 border-border/50 shadow-2xl bg-white text-black overflow-hidden relative">
-                  <div className="h-full overflow-y-auto" id="invoice-preview">
-                    <InvoicePreview invoice={invoice} />
-                  </div>
-               </Card>
-            </div>
+                </div>
+              </div>
+            </section>
+
+            <section className={`app-preview-column ${activeTab === 'editor' ? 'mobile-hidden' : ''}`}>
+              <div className="panel-surface panel-surface-preview">
+                <div className="preview-scroll" id="invoice-preview">
+                  <InvoicePreview invoice={invoice} />
+                </div>
+              </div>
+            </section>
           </div>
         </div>
 
+        <VoiceOverlay
+          isOpen={isVoiceActive}
+          onClose={() => setIsVoiceActive(false)}
+          onConfirm={handleVoiceData}
+          existingInvoice={invoice}
+        />
       </main>
     </div>
   );
