@@ -138,8 +138,10 @@ export function VoiceOverlay({ isOpen, onClose, onConfirm, existingInvoice }: Vo
   const processTranscript = async (text: string) => {
     if (!text.trim()) return;
     setIsProcessing(true);
+    console.log('[VoiceOverlay] Processing transcript:', text);
     try {
       const parsed = await parseVoiceCommand(text, existingInvoice);
+      console.log('[VoiceOverlay] Parsed data:', parsed);
       setParsedData(parsed);
       setConfirmationText(generateConfirmationSummary(parsed));
       if (recognitionRef.current) {
@@ -147,7 +149,7 @@ export function VoiceOverlay({ isOpen, onClose, onConfirm, existingInvoice }: Vo
         recognitionRef.current.stop();
       }
     } catch (error) {
-      console.error('Parse error:', error);
+      console.error('[VoiceOverlay] Parse error:', error);
       setErrorMessage('The transcript could not be converted into invoice data. Please try again.');
     } finally {
       setIsProcessing(false);

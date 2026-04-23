@@ -5,6 +5,7 @@ import {
   VoiceParsedItem,
 } from '../types/invoice';
 import { calculateItemTotals } from './calculationEngine';
+import { generateGSTIN, generateHSNCode } from './generateCodes';
 
 const API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
 const GEMINI_MODEL = 'gemini-1.5-flash';
@@ -18,7 +19,7 @@ export async function parseVoiceCommand(command: string, existingInvoice?: Parti
     return mockParse(command);
   }
 
-  const systemPrompt = `You are an invoice data extraction AI. Parse natural language commands into structured JSON for invoice actions.
+  const systemPrompt = `You are an invoice data extraction AI. Parse natural language commands into structured JSON for invoice actions. IMPORTANT: Return ONLY raw JSON, with NO markdown formatting, NO code blocks, NO explanations, and NO extra text.
 
 Rules:
 1. Determine the operation:
@@ -27,13 +28,19 @@ Rules:
    - "remove" for deleting an item
 2. Extract buyer/seller fields when mentioned.
 3. Extract item fields when mentioned (description, qty, unit, unit_price, discount_percent, gst_percent, gst_type, hsn_code).
-4. Parse Indian number formats: "1,20,000" = 120000.
+4. Parse Indian number formats: "1,20,000" = 120000, "50 lakhs" = 5000000.
 5. Use IGST by default if GST type is not specified.
 6. For update/remove operations, include a target_item_description when the user refers to an existing item by name.
 7. Use remove_last_item=true when the user says things like "remove the last item".
-8. Return only fields that the user actually intends to change.
+8. Return ALL extracted fields - extract EXACTLY what user said, NOT defaults.
+9. CRITICAL: Extract quantity and unit from natural speech patterns (e.g., "10 packets of chocolate" -> qty:10, description:"chocolate").
+10. Parse ANY item name generically - don't limit to specific products, accept any product name spoken.
+11. GST can be any value mentioned (0, 2, 5, 12, 18, etc.) - extract the specific number user said.
+12. Price can be any amount - extract the specific price user mentioned, not examples.
+13. Never use example values, defaults, or make up data - ONLY extract what was explicitly said.
+14. HSN codes and GSTIN: If user doesn't explicitly provide HSN codes or GSTIN, omit them - they will be auto-generated based on item type and party name.
 
-Return valid JSON matching this structure:
+Return valid JSON matching this structure (replace ALL placeholders with user input):
 {
   "operation": "append",
   "seller": { "name": "Company Name" },
@@ -56,13 +63,15 @@ Return valid JSON matching this structure:
   "terms": "Payment terms"
 }
 
-Return ONLY valid JSON, no other text.`;
+Return ONLY the JSON object, nothing else.`;
 
   const userMessage = existingInvoice
     ? `User command: "${command}"\n\nExisting invoice: ${JSON.stringify(existingInvoice)}`
     : `User command: "${command}"`;
 
   try {
+    console.log('[VoiceParser] Processing command:', command);
+    
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${API_KEY}`,
       {
@@ -77,7 +86,7 @@ Return ONLY valid JSON, no other text.`;
           contents: [{ parts: [{ text: userMessage }] }],
           generationConfig: {
             maxOutputTokens: 1024,
-            temperature: 0.7,
+            temperature: 0.3,
           },
         }),
       }
@@ -85,22 +94,33 @@ Return ONLY valid JSON, no other text.`;
 
     if (!response.ok) {
       const error = await response.json();
-      console.error('Gemini API error:', error);
+      console.error('[VoiceParser] API Error:', response.status, error);
       return mockParse(command);
     }
 
     const data = await response.json();
+    console.log('[VoiceParser] API Response:', JSON.stringify(data, null, 2));
+    
     const content = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    const jsonMatch = content.match(/\{[\s\S]*\}/);
-
-    if (!jsonMatch) {
-      console.warn('No JSON found in response:', content);
+    if (!content) {
+      console.warn('[VoiceParser] No content in API response');
       return mockParse(command);
     }
 
-    return normalizeParseOutput(JSON.parse(jsonMatch[0]));
+    console.log('[VoiceParser] Content extracted:', content);
+    
+    const jsonMatch = content.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) {
+      console.warn('[VoiceParser] No JSON found in response:', content);
+      return mockParse(command);
+    }
+
+    console.log('[VoiceParser] Parsed JSON:', jsonMatch[0]);
+    const result = normalizeParseOutput(JSON.parse(jsonMatch[0]));
+    console.log('[VoiceParser] Normalized result:', result);
+    return result;
   } catch (error) {
-    console.error('Parse error:', error);
+    console.error('[VoiceParser] Exception:', error);
     return mockParse(command);
   }
 }
@@ -142,7 +162,7 @@ function normalizeParty(value: unknown): Record<string, string> | undefined {
   const source = value as Record<string, unknown>;
   const normalized = {
     name: typeof source.name === 'string' ? source.name.trim() : undefined,
-    gstin: typeof source.gstin === 'string' ? source.gstin.trim() : undefined,
+    gstin: typeof source.gstin === 'string' ? source.gstin.trim() : generateGSTIN(typeof source.name === 'string' ? source.name : undefined),
     address: typeof source.address === 'string' ? source.address.trim() : undefined,
     email: typeof source.email === 'string' ? source.email.trim() : undefined,
     phone: typeof source.phone === 'string' ? source.phone.trim() : undefined,
@@ -175,7 +195,9 @@ function normalizeVoiceItem(item: unknown): VoiceParsedItem | null {
         ? 'IGST'
         : undefined,
     unit: typeof source.unit === 'string' ? source.unit.trim() : undefined,
-    hsn_code: typeof source.hsn_code === 'string' ? source.hsn_code.trim() : undefined,
+    hsn_code: typeof source.hsn_code === 'string' && source.hsn_code.trim()
+      ? source.hsn_code.trim()
+      : generateHSNCode(description),
   };
 
   if (!Object.values(normalized).some((value) => value !== undefined && value !== '')) {
@@ -199,6 +221,8 @@ function parseNumber(value: unknown): number {
 }
 
 function mockParse(command: string): VoiceParsedCommand {
+  console.log('[MockParser] Fallback parsing:', command);
+  
   if (/(remove|delete).*(last item|previous item)/i.test(command)) {
     return {
       operation: 'remove',
@@ -216,24 +240,84 @@ function mockParse(command: string): VoiceParsedCommand {
     };
   }
 
-  const clientMatch = command.match(/for\s+([A-Za-z0-9\s&]+?)(?:\.|$)/i);
-  const clientName = clientMatch?.[1]?.trim() || 'Client';
+  // Extract client/buyer name - multiple patterns
+  let clientName = 'Client';
+  const clientPatterns = [
+    /for\s+([A-Za-z0-9\s&.,]+?)(?:\s+(?:with|at|gst|tax|%|₹)|\.|$)/i,
+    /(?:to|bill to|invoice to)\s+([A-Za-z0-9\s&.,]+?)(?:\.|$)/i,
+    /client\s+(?:is|:)?\s*([A-Za-z0-9\s&.,]+?)(?:\.|$)/i,
+  ];
+  for (const pattern of clientPatterns) {
+    const match = command.match(pattern);
+    if (match) {
+      clientName = match[1].trim();
+      break;
+    }
+  }
 
-  const qtyMatch = command.match(/(\d+)\s+(?:items?|(?:MacBook|iPhone|iPad|laptop|phone|device))/i);
-  const qty = parseInt(qtyMatch?.[1] || '1', 10);
+  // Extract quantity and item name together - handle "X [units] of [item]" pattern
+  let qty = 1;
+  let itemName = 'Item';
+  
+  // Comprehensive unit patterns - matches any item name after quantity
+  const unitKeywords = 'packets?|units?|pcs?|pieces?|boxes?|cartons?|items?|cans?|bottles?|jars?|bags?|sets?|bundles?|packs?|trays?|rolls?|reams?|pairs?|dozens?';
+  const qtyItemPattern = new RegExp(`(\\d+)\\s+(?:${unitKeywords})\\s+(?:of\\s+)?([A-Za-z0-9\\s&.,()'-]+?)(?:\\s+(?:of|at|@|for|price|₹|gst|tax|%|,|$))`, 'i');
+  const qtyItemMatch = command.match(qtyItemPattern);
+  
+  if (qtyItemMatch) {
+    qty = parseInt(qtyItemMatch[1], 10);
+    itemName = qtyItemMatch[2].trim();
+    console.log('[MockParser] Matched qty+item pattern:', { qty, itemName });
+  } else {
+    // Fallback: try to extract just the number if no unit keyword found
+    const numberAtStart = command.match(/^(\d+)\s+/i);
+    if (numberAtStart) {
+      qty = parseInt(numberAtStart[1], 10);
+      // Try to get item name after the number
+      const afterNumber = command.substring(numberAtStart[0].length);
+      const itemMatch = afterNumber.match(/^([A-Za-z0-9\s&.,()'-]+?)(?:\s+(?:of|at|@|for|price|₹|gst|tax|%|,|$))/);
+      if (itemMatch) {
+        itemName = itemMatch[1].trim();
+      }
+    }
+  }
 
-  const priceMatch = command.match(/(?:at|price|cost)\s+([₹\d,]+)/i);
-  const unitPrice = parseNumber(priceMatch?.[1] || '10000');
+  // Extract unit price - improved patterns for "of X rupees" format
+  let unitPrice = 0;
+  const pricePatterns = [
+    /of\s+(\d+)\s+(?:rupees?|rs|₹)/i,  // "of 10 rupees"
+    /(?:at|@|price|cost|rate)\s+(?:rs|₹|rupees?)?\s*([0-9,]+)/i,
+    /(?:for|each)\s+(?:rs|₹|rupees?)?\s*([0-9,]+)/i,
+    /(?:rupees?|rs|₹)\s+([0-9,]+)/i,  // "rupees 100"
+    /each\s+(?:costs?|is)\s+(?:rs|₹|rupees?)?\s*([0-9,]+)/i,
+  ];
+  for (const pattern of pricePatterns) {
+    const match = command.match(pattern);
+    if (match) {
+      unitPrice = parseNumber(match[1]);
+      if (unitPrice > 0) break;  // Stop if we found a valid price
+    }
+  }
 
-  const gstMatch = command.match(/(\d+)%?\s+(?:gst|tax)/i);
-  const gstPercent = parseInt(gstMatch?.[1] || '18', 10);
+  // Extract GST percentage - improved to handle "X% gst" format
+  let gstPercent = 18;  // Default
+  const gstMatch = command.match(/(\d+(?:\.\d+)?)\s*%?\s*(?:gst|tax|vat|igst|sgst|cgst)/i);
+  if (gstMatch) {
+    gstPercent = parseInt(gstMatch[1], 10);
+    console.log('[MockParser] Found GST:', gstPercent);
+  }
 
-  const discountMatch = command.match(/(\d+)%?\s+discount/i);
-  const discountPercent = parseInt(discountMatch?.[1] || '0', 10);
+  // Extract discount percentage
+  let discountPercent = 0;
+  const discountMatch = command.match(/(\d+(?:\.\d+)?)\s*%?\s*(?:discount|off|reduction)/i);
+  if (discountMatch) {
+    discountPercent = parseInt(discountMatch[1], 10);
+  }
 
-  const itemName = command.match(/(?:add|update|change)\s+([A-Za-z0-9\s]+?)\s+(?:at|for|price)/i)?.[1]?.trim() || 'Item';
-  const operation = /(change|update|edit|correct|actually)/i.test(command) ? 'update' : 'append';
+  // Determine operation type
+  const operation = /(change|update|edit|correct|actually|replace)/i.test(command) ? 'update' : 'append';
 
+  // Calculate item totals
   const item = calculateItemTotals({
     description: itemName,
     qty,
@@ -242,11 +326,14 @@ function mockParse(command: string): VoiceParsedCommand {
     gst_percent: gstPercent,
     gst_type: 'IGST',
     unit: 'pcs',
+    hsn_code: generateHSNCode(itemName),
   }) as VoiceParsedItem;
+
+  console.log('[MockParser] Final extracted:', { itemName, qty, unitPrice, gstPercent, discountPercent, clientName, operation, hsn: item.hsn_code });
 
   return {
     operation,
-    buyer: { name: clientName },
+    buyer: { name: clientName, gstin: generateGSTIN(clientName) },
     items: [item],
     target_item_description: operation === 'update' ? itemName : undefined,
   };

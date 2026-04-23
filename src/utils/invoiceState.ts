@@ -6,6 +6,7 @@ import {
   getFutureDate,
   INVOICE_DEFAULTS,
 } from './calculationEngine';
+import { generateGSTIN, generateHSNCode } from './generateCodes';
 
 const DEFAULT_SELLER: Party = {
   name: 'InvoiceForge Solutions',
@@ -165,10 +166,15 @@ export function createCustomerRecord(party: Party) {
 }
 
 export function normalizeInvoiceItem(item: Partial<InvoiceItem>): InvoiceItem {
+  const description = item.description !== undefined ? item.description.trim() : 'Line Item';
+  // Regenerate HSN code if it's the generic default (9999) or empty
+  // This ensures each item gets the correct HSN based on its description
+  const shouldRegenerateHSN = !item.hsn_code || item.hsn_code === '9999' || item.hsn_code === '';
+  
   const calculated = calculateItemTotals({
     id: item.id || `item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    description: item.description?.trim() || 'Line Item',
-    hsn_code: item.hsn_code || '',
+    description,
+    hsn_code: shouldRegenerateHSN ? generateHSNCode(description) : item.hsn_code,
     qty: Number.isFinite(item.qty) ? Number(item.qty) : 1,
     unit: item.unit || INVOICE_DEFAULTS.ITEM_UNIT,
     unit_price: Number.isFinite(item.unit_price) ? Number(item.unit_price) : 0,
@@ -199,9 +205,10 @@ function sanitizeVoiceItem(item: VoiceParsedItem): Partial<InvoiceItem> {
 }
 
 function normalizeParty(party: Partial<Party> | undefined, fallbackName: string): Party {
+  const name = party?.name?.trim() || fallbackName;
   return {
-    name: party?.name?.trim() || fallbackName,
-    gstin: party?.gstin || '',
+    name,
+    gstin: party?.gstin?.trim() || generateGSTIN(name),
     address: party?.address || '',
     email: party?.email || '',
     phone: party?.phone || '',
