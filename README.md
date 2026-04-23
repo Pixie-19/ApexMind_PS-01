@@ -1,66 +1,130 @@
-React Skeleton
+InvoiceForge
 
-***🚀 DevWrap 2.0 — Repository Setup Guide***
+InvoiceForge is a voice-first invoice generation engine for fast GST-compliant billing, live editing, AI-assisted parsing, and shareable invoice links. It runs as a client-side React app for the core workflow.
 
-Follow these steps carefully to set up your team repository correctly.
+## What It Does
 
-- 1️⃣ Fork the Repository
-Go to the main repository link shared by the organizers
-Click the Fork button (top-right corner) on GitHub
-This creates a copy of the repository under your account
-- 2️⃣ Rename Your Forked Repository
+- Captures voice commands through a Wispr-style overlay
+- Converts natural language into structured invoice data
+- Lets users edit invoices with live calculations
+- Renders a professional invoice preview for export
+- Supports PDF, CSV, and shareable URL output
 
-After forking:
+## Mermaid Overview
 
-Open your forked repository
-Go to Settings → Repository Name
-Rename it using the format:
-TeamName_ProjectId
-✅ Example:
-CodeWarriors_DW102
+### System Architecture
 
-⚠️ This format is mandatory for evaluation and tracking.
-
-- 3️⃣ Add Your Team Members as Contributors
-Go to Settings → Collaborators
-Click Add people
-Enter your teammates’ GitHub usernames
-Send the invite
-Teammates must accept the invitation
-💡 Tip:
-
-Ensure all team members are added — commits from non-members may not be considered.
-
-- 4️⃣ Clone the Repository to Your Local Machine
-🔹 Step 1: Copy Repo URL
-Go to your forked repo
-Click Code → HTTPS
-Copy the URL
-🔹 Step 2: Clone using Git
-
-Open terminal / command prompt:
-```bash
-git clone https://github.com/your-username/TeamName_ProjectId.git
-```
-🔹 Step 3: Move into Project Folder
-cd TeamName_ProjectId
-- 5️⃣ Start Working Locally
-🔹 Create a new branch (recommended)
-```bash
-git checkout -b feature/your-feature-name
-```
-🔹 Make changes, then commit
-```bash
-git add .
-git commit -m "Added: feature description"
-```
-🔹 Push changes to GitHub
-```bash
-git push origin feature/your-feature-name
+```mermaid
+flowchart LR
+  Voice[Voice Overlay] --> Parser[AI Parser]
+  Parser --> State[Invoice State]
+  Editor[Live Editor] --> State
+  State --> Preview[Invoice Preview]
+  State --> Export[PDF / CSV / Share Link]
+  Parser --> Fallback[Local Parser Fallback]
 ```
 
-✅ Final Checklist
-✔ Repository name follows TeamName_ProjectId
-✔ All teammates added as collaborators
-✔ Code pushed to GitHub regularly
-✔ Proper commit messages used
+### Voice Command Flow
+
+```mermaid
+sequenceDiagram
+  participant User
+  participant Overlay as Voice Overlay
+  participant AI as Gemini API
+  participant App as Invoice State
+
+  User->>Overlay: Speak command
+  Overlay->>AI: Send transcript + context
+  AI-->>Overlay: Structured invoice JSON
+  Overlay->>App: Confirm and merge changes
+  App-->>User: Update editor and preview
+```
+
+### Data Flow
+
+```mermaid
+flowchart TD
+  Input[Command or Edit] --> Normalize[Normalize and validate]
+  Normalize --> Calc[Recalculate totals]
+  Calc --> Render[Render preview]
+  Calc --> Exportable[Make PDF / CSV / link]
+```
+
+## Core Screens
+
+- Voice overlay for speaking invoice commands
+- Editor for manual invoice changes
+- Preview for print-ready invoice output
+- Export actions for PDF, CSV, and shareable links
+
+## Tech Stack
+
+- React
+- TypeScript
+- Vite
+- Framer Motion
+- Web Speech API
+- Google Gemini API
+- html2canvas
+- jsPDF
+- Zod
+- LZ-string
+
+## Setup
+
+1. Install dependencies.
+2. Create a `.env.local` file.
+3. Add your Gemini API key to `VITE_GEMINI_API_KEY`.
+4. Start the development server.
+
+```bash
+npm install
+npm run dev
+```
+
+## Environment Variables
+
+Set the API key used by the parser:
+
+```env
+VITE_GEMINI_API_KEY=
+```
+
+## Keyboard Shortcuts
+
+- `Ctrl+Shift+I` or `Cmd+Shift+I` opens the voice overlay
+- `Ctrl+Shift+E` toggles the editor layout
+- `Ctrl+Shift+P` toggles the preview layout
+- `Ctrl+Shift+X` exports as PDF
+- `Ctrl+Shift+L` generates a shareable link
+- `Esc` closes the voice overlay
+
+## How the Parser Works
+
+- Uses Gemini for natural language extraction
+- Falls back to a local parser when the API is unavailable
+- Normalizes item totals, GST, and discounts before saving to state
+
+## Troubleshooting
+
+- If the app does not start, reinstall dependencies and restart Vite.
+- If voice input fails, check browser microphone permissions.
+- If AI parsing fails, verify the Gemini API key in `.env.local`.
+
+## Project Structure
+
+```text
+src/
+├── components/
+├── css/
+├── types/
+├── utils/
+├── App.tsx
+├── main.tsx
+└── index.css
+```
+
+## License
+
+Built for ApexMind Problem Statement 01.
+
