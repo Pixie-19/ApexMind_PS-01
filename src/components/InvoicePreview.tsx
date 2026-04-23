@@ -10,9 +10,22 @@ interface InvoicePreviewProps {
 
 export function InvoicePreview({ invoice, onExport }: InvoicePreviewProps) {
   const { seller, buyer, items, summary, invoice_id, date, due_date, notes, terms, branding } = invoice;
+  const sellerDisplayName = branding?.company_name || seller?.name || 'Your Company';
+  const sellerInitials = sellerDisplayName
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase())
+    .join('') || 'IF';
 
   return (
-    <div className="invoice-preview" style={{ '--primary-color': branding?.primary_color || '#1D9E75' } as React.CSSProperties}>
+    <div
+      className="invoice-preview"
+      style={{
+        '--primary-color': branding?.primary_color || '#1D9E75',
+        '--secondary-color': branding?.secondary_color || '#F0F4F8',
+      } as React.CSSProperties}
+    >
       <div className="invoice-container">
         {/* Header */}
         <div className="invoice-header">
@@ -21,12 +34,19 @@ export function InvoicePreview({ invoice, onExport }: InvoicePreviewProps) {
               <img src={branding.logo_url} alt="Logo" className="logo" />
             ) : (
               <div className="logo-placeholder">
-                <span className="logo-icon">📄</span>
+                <span className="logo-icon">{sellerInitials}</span>
               </div>
             )}
             <div className="company-info">
-              <h1 className="company-name">{branding?.company_name || 'InvoiceForge'}</h1>
+              <h1 className="company-name">{sellerDisplayName}</h1>
               <p className="invoice-title">TAX INVOICE</p>
+              {(seller?.email || seller?.phone) && (
+                <p className="company-meta">
+                  {seller?.email || ''}
+                  {seller?.email && seller?.phone ? ' • ' : ''}
+                  {seller?.phone || ''}
+                </p>
+              )}
             </div>
           </div>
           <div className="header-right">
@@ -43,6 +63,10 @@ export function InvoicePreview({ invoice, onExport }: InvoicePreviewProps) {
                 <span className="meta-label">Due Date</span>
                 <span className="meta-value">{formatDate(due_date)}</span>
               </div>
+              <div className="meta-item">
+                <span className="meta-label">Line Items</span>
+                <span className="meta-value">{items.length} items / {summary.total_qty} units</span>
+              </div>
             </div>
           </div>
         </div>
@@ -55,6 +79,7 @@ export function InvoicePreview({ invoice, onExport }: InvoicePreviewProps) {
             {seller?.gstin && <p className="party-field">GSTIN: {seller.gstin}</p>}
             {seller?.address && <p className="party-field">{seller.address}</p>}
             {seller?.email && <p className="party-field">{seller.email}</p>}
+            {seller?.phone && <p className="party-field">Phone: {seller.phone}</p>}
           </div>
           <div className="party buyer-details">
             <h3>To (Buyer)</h3>
@@ -62,6 +87,7 @@ export function InvoicePreview({ invoice, onExport }: InvoicePreviewProps) {
             {buyer?.gstin && <p className="party-field">GSTIN: {buyer.gstin}</p>}
             {buyer?.address && <p className="party-field">{buyer.address}</p>}
             {buyer?.email && <p className="party-field">{buyer.email}</p>}
+            {buyer?.phone && <p className="party-field">Phone: {buyer.phone}</p>}
           </div>
         </div>
 
@@ -137,6 +163,10 @@ export function InvoicePreview({ invoice, onExport }: InvoicePreviewProps) {
                 <tr className="gst-row">
                   <td className="label">Total GST</td>
                   <td className="value">{formatCurrency(summary.total_gst)}</td>
+                </tr>
+                <tr>
+                  <td className="label">Total Quantity</td>
+                  <td className="value">{summary.total_qty}</td>
                 </tr>
                 <tr className="total-row">
                   <td className="label">Grand Total</td>

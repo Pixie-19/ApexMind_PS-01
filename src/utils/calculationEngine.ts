@@ -44,6 +44,7 @@ export function calculateInvoiceSummary(items: InvoiceItem[]) {
   const totalDiscount = items.reduce((sum, item) => sum + (item.discount_amount || 0), 0);
   const totalTaxable = items.reduce((sum, item) => sum + (item.taxable_amount || 0), 0);
   const totalGst = items.reduce((sum, item) => sum + (item.gst_amount || 0), 0);
+  const totalQty = items.reduce((sum, item) => sum + (item.qty || 0), 0);
   const grandTotal = totalTaxable + totalGst;
 
   return {
@@ -52,6 +53,7 @@ export function calculateInvoiceSummary(items: InvoiceItem[]) {
     total_taxable: Math.round(totalTaxable * 100) / 100,
     total_gst: Math.round(totalGst * 100) / 100,
     grand_total: Math.round(grandTotal * 100) / 100,
+    total_qty: Math.round(totalQty * 100) / 100,
     amount_in_words: convertAmountToWords(Math.round(grandTotal * 100) / 100),
   };
 }
@@ -60,62 +62,63 @@ export function calculateInvoiceSummary(items: InvoiceItem[]) {
  * Convert amount to Indian words
  * Example: 1000 -> "One Thousand Rupees Only"
  */
-export function convertAmountToWords(amount: number): string {
-  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
-  const teens = ['Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
-  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+const ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
+const TEENS = ['Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+const TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
 
+function twoDigitWords(n: number): string {
+  if (n === 0) return '';
+  if (n < 10) return ONES[n];
+  if (n < 20) return TEENS[n - 10];
+  const t = TENS[Math.floor(n / 10)];
+  const o = ONES[n % 10];
+  return o ? `${t} ${o}` : t;
+}
+
+function numberToIndianWords(num: number): string {
+  if (num === 0) return 'Zero';
+
+  let words = '';
+  let n = num;
+
+  if (n >= 10000000) {
+    words += twoDigitWords(Math.floor(n / 10000000)) + ' Crore ';
+    n %= 10000000;
+  }
+
+  if (n >= 100000) {
+    words += twoDigitWords(Math.floor(n / 100000)) + ' Lakh ';
+    n %= 100000;
+  }
+
+  if (n >= 1000) {
+    words += twoDigitWords(Math.floor(n / 1000)) + ' Thousand ';
+    n %= 1000;
+  }
+
+  if (n >= 100) {
+    words += ONES[Math.floor(n / 100)] + ' Hundred ';
+    n %= 100;
+  }
+
+  words += twoDigitWords(n);
+
+  return words.trim();
+}
+
+export function convertAmountToWords(amount: number): string {
   if (amount === 0) return 'Zero Rupees Only';
 
-  const [rupees, paise] = amount.toString().split('.').map((x) => parseInt(x, 10));
+  const rupees = Math.floor(amount);
+  const paise = Math.round((amount - rupees) * 100);
 
-  let rupeeWords = '';
-  let num = rupees;
-
-  // Crores
-  if (num >= 10000000) {
-    rupeeWords += ones[Math.floor(num / 10000000)] + ' Crore ';
-    num %= 10000000;
-  }
-
-  // Lakhs
-  if (num >= 100000) {
-    rupeeWords += ones[Math.floor(num / 100000)] + ' Lakh ';
-    num %= 100000;
-  }
-
-  // Thousands
-  if (num >= 1000) {
-    rupeeWords += ones[Math.floor(num / 1000)] + ' Thousand ';
-    num %= 1000;
-  }
-
-  // Hundreds
-  if (num >= 100) {
-    rupeeWords += ones[Math.floor(num / 100)] + ' Hundred ';
-    num %= 100;
-  }
-
-  // Tens and Ones
-  if (num >= 20) {
-    rupeeWords += tens[Math.floor(num / 10)] + ' ';
-    num %= 10;
-    if (num > 0) rupeeWords += ones[num] + ' ';
-  } else if (num > 0) {
-    if (num < 10) {
-      rupeeWords += ones[num] + ' ';
-    } else {
-      rupeeWords += teens[num - 10] + ' ';
-    }
-  }
-
-  rupeeWords = rupeeWords.trim() + ' Rupees';
+  let words = numberToIndianWords(rupees) + ' Rupees';
 
   if (paise > 0) {
-    rupeeWords += ` and ${paise} Paise`;
+    words += ` and ${numberToIndianWords(paise)} Paise`;
   }
 
-  return rupeeWords + ' Only';
+  return words + ' Only';
 }
 
 /**

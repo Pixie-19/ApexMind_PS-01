@@ -1,23 +1,31 @@
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import LZ from 'lz-string';
-import { Invoice } from '../types/invoice';
+import { Invoice, InvoiceSchema } from '../types/invoice';
 
 /**
  * Export invoice to PDF
  */
 export async function exportInvoiceToPDF(invoiceElement: HTMLElement, invoiceId: string): Promise<void> {
+  // Temporarily expand overflow to capture full scrollable content
+  const prevOverflow = invoiceElement.style.overflow;
+  const prevHeight = invoiceElement.style.height;
+  const prevMaxHeight = invoiceElement.style.maxHeight;
+  invoiceElement.style.overflow = 'visible';
+  invoiceElement.style.height = 'auto';
+  invoiceElement.style.maxHeight = 'none';
+
   try {
-    // Capture the invoice as canvas
     const canvas = await html2canvas(invoiceElement, {
       scale: 2,
       logging: false,
       useCORS: true,
       allowTaint: true,
       backgroundColor: '#ffffff',
+      height: invoiceElement.scrollHeight,
+      windowHeight: invoiceElement.scrollHeight,
     });
 
-    // Create PDF
     const imgData = canvas.toDataURL('image/png');
     const pdf = new jsPDF({
       orientation: 'portrait',
@@ -28,14 +36,12 @@ export async function exportInvoiceToPDF(invoiceElement: HTMLElement, invoiceId:
     const pageWidth = pdf.internal.pageSize.getWidth();
     const pageHeight = pdf.internal.pageSize.getHeight();
 
-    // Calculate dimensions to fit page
     const imgWidth = pageWidth - 20;
     const imgHeight = (canvas.height * imgWidth) / canvas.width;
 
     let heightLeft = imgHeight;
     let position = 10;
 
-    // Add image to PDF (handle multi-page if needed)
     pdf.addImage(imgData, 'PNG', 10, position, imgWidth, imgHeight);
     heightLeft -= pageHeight - 20;
 
@@ -46,11 +52,14 @@ export async function exportInvoiceToPDF(invoiceElement: HTMLElement, invoiceId:
       heightLeft -= pageHeight;
     }
 
-    // Download PDF
     pdf.save(`${invoiceId}.pdf`);
   } catch (error) {
     console.error('PDF export error:', error);
     throw new Error('Failed to export invoice as PDF');
+  } finally {
+    invoiceElement.style.overflow = prevOverflow;
+    invoiceElement.style.height = prevHeight;
+    invoiceElement.style.maxHeight = prevMaxHeight;
   }
 }
 
@@ -75,11 +84,24 @@ export function generateShareableLink(invoice: Invoice): string {
  */
 export function parseShareableLink(hash: string): Invoice | null {
   try {
-    // Remove leading #/invoice/
-    const compressedData = hash.replace('#/invoice/', '');
+    const prefix = '#/invoice/';
+    if (!hash.startsWith(prefix)) {
+      return null;
+    }
+
+    const compressedData = hash.slice(prefix.length);
     const jsonString = LZ.decompressFromBase64(compressedData);
     if (!jsonString) return null;
-    return JSON.parse(jsonString);
+
+    const parsed = JSON.parse(jsonString);
+    const validated = InvoiceSchema.safeParse(parsed);
+
+    if (!validated.success) {
+      console.error('Shared invoice validation error:', validated.error.flatten());
+      return null;
+    }
+
+    return validated.data;
   } catch (error) {
     console.error('Link parsing error:', error);
     return null;
@@ -112,19 +134,27 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 /**
  * Generate CSV from invoice for easy data migration
  */
+function csvField(value: string | number): string {
+  const str = String(value);
+  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 export function generateInvoiceCSV(invoice: Invoice): string {
   let csv = 'Invoice Report\n';
-  csv += `Invoice ID,${invoice.invoice_id}\n`;
-  csv += `Date,${invoice.date}\n`;
-  csv += `Due Date,${invoice.due_date}\n`;
-  csv += `From,${invoice.seller?.name || ''}\n`;
-  csv += `To,${invoice.buyer?.name || ''}\n\n`;
+  csv += `Invoice ID,${csvField(invoice.invoice_id)}\n`;
+  csv += `Date,${csvField(invoice.date)}\n`;
+  csv += `Due Date,${csvField(invoice.due_date)}\n`;
+  csv += `From,${csvField(invoice.seller?.name || '')}\n`;
+  csv += `To,${csvField(invoice.buyer?.name || '')}\n\n`;
 
   csv += 'Line Items\n';
   csv += 'S.No,Description,HSN/SAC,Qty,Unit,Unit Price,Amount,Discount %,Taxable,GST %,GST Amount,Total\n';
 
   invoice.items.forEach((item, index) => {
-    csv += `${index + 1},${item.description},"${item.hsn_code || ''}",${item.qty},${item.unit},${item.unit_price},${item.subtotal},${item.discount_percent},${item.taxable_amount},${item.gst_percent},${item.gst_amount},${item.total}\n`;
+    csv += `${index + 1},${csvField(item.description)},${csvField(item.hsn_code || '')},${item.qty},${csvField(item.unit)},${item.unit_price},${item.subtotal},${item.discount_percent},${item.taxable_amount},${item.gst_percent},${item.gst_amount},${item.total}\n`;
   });
 
   csv += '\nSummary\n';
