@@ -21,7 +21,7 @@ export const PartySchema = z.object({
   name: z.string(),
   gstin: z.string().optional(),
   address: z.string().optional(),
-  email: z.string().email().optional(),
+  email: z.string().optional(),
   phone: z.string().optional(),
 });
 
@@ -31,13 +31,14 @@ export const InvoiceSummarySchema = z.object({
   total_taxable: z.number().default(0),
   total_gst: z.number().default(0),
   grand_total: z.number().default(0),
+  total_qty: z.number().default(0),
   amount_in_words: z.string().default('Zero Rupees Only'),
 });
 
 export const BrandingSchema = z.object({
   primary_color: z.string().default('#1D9E75'),
   secondary_color: z.string().default('#F0F4F8'),
-  logo_url: z.string().url().nullable().default(null),
+  logo_url: z.union([z.string().url(), z.literal(''), z.null()]).default(''),
   company_name: z.string().optional(),
 });
 
@@ -59,6 +60,23 @@ export type Party = z.infer<typeof PartySchema>;
 export type InvoiceSummary = z.infer<typeof InvoiceSummarySchema>;
 export type Branding = z.infer<typeof BrandingSchema>;
 export type Invoice = z.infer<typeof InvoiceSchema>;
+
+export const VoiceParsedItemSchema = InvoiceItemSchema.partial();
+
+export const VoiceParsedCommandSchema = z.object({
+  operation: z.enum(['append', 'update', 'remove']).default('append'),
+  target_item_description: z.string().optional(),
+  target_item_index: z.number().int().positive().optional(),
+  remove_last_item: z.boolean().optional(),
+  seller: PartySchema.partial().optional(),
+  buyer: PartySchema.partial().optional(),
+  items: z.array(VoiceParsedItemSchema).default([]),
+  notes: z.string().optional(),
+  terms: z.string().optional(),
+});
+
+export type VoiceParsedItem = z.infer<typeof VoiceParsedItemSchema>;
+export type VoiceParsedCommand = z.infer<typeof VoiceParsedCommandSchema>;
 
 export interface VoiceCommand {
   text: string;

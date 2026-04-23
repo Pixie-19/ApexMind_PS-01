@@ -87,6 +87,12 @@
   animation: dots-fade 1.5s infinite;
 }
 
+.transcript-text .processing.error-text {
+  font-style: normal;
+  color: #fee2e2;
+  animation: none;
+}
+
 @keyframes dots-fade {
   0%, 100% {
     opacity: 0.6;

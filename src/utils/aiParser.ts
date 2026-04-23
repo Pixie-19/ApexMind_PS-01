@@ -1,37 +1,42 @@
-import { Invoice, InvoiceItem, InvoiceSchema } from '../types/invoice';
-import { calculateItemTotals, calculateInvoiceSummary, generateInvoiceId, getFutureDate } from './calculationEngine';
+import {
+  Invoice,
+  VoiceParsedCommand,
+  VoiceParsedCommandSchema,
+  VoiceParsedItem,
+} from '../types/invoice';
+import { calculateItemTotals } from './calculationEngine';
 
 const API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
+const GEMINI_MODEL = 'gemini-1.5-flash';
 
 /**
- * Parse natural language voice/text command into structured invoice data
- * Example: "Add 3 MacBook Pros at 1,20,000 each, 18% GST, 10% discount for Reliance Industries"
+ * Parse natural language voice/text command into a normalized command payload.
  */
-export async function parseVoiceCommand(command: string, existingInvoice?: Partial<Invoice>): Promise<Partial<Invoice>> {
+export async function parseVoiceCommand(command: string, existingInvoice?: Partial<Invoice>): Promise<VoiceParsedCommand> {
   if (!API_KEY) {
     console.warn('VITE_GEMINI_API_KEY not set. Using mock parsing.');
     return mockParse(command);
   }
 
-  const systemPrompt = `You are an invoice data extraction AI. Parse natural language commands into structured JSON invoice data.
+  const systemPrompt = `You are an invoice data extraction AI. Parse natural language commands into structured JSON for invoice actions.
 
 Rules:
-1. Extract client/buyer name
-2. Extract items (name, quantity, unit price)
-3. Parse Indian number formats: "1,20,000" = 120000
-4. Extract GST percentage (default 18% if not specified, use IGST for inter-state)
-5. Extract discount percentage if mentioned
-6. For additive commands ("Also add..."), merge with existing items
-7. For corrections ("Actually, change..."), update specified fields
-8. Calculate all totals using these formulas:
-   - Subtotal = qty × unit_price
-   - Discount = subtotal × (discount_percent / 100)
-   - Taxable = subtotal - discount
-   - GST = taxable × (gst_percent / 100)
-   - Total = taxable + GST
+1. Determine the operation:
+   - "append" for adding new items/details
+   - "update" for correcting existing data
+   - "remove" for deleting an item
+2. Extract buyer/seller fields when mentioned.
+3. Extract item fields when mentioned (description, qty, unit, unit_price, discount_percent, gst_percent, gst_type, hsn_code).
+4. Parse Indian number formats: "1,20,000" = 120000.
+5. Use IGST by default if GST type is not specified.
+6. For update/remove operations, include a target_item_description when the user refers to an existing item by name.
+7. Use remove_last_item=true when the user says things like "remove the last item".
+8. Return only fields that the user actually intends to change.
 
 Return valid JSON matching this structure:
 {
+  "operation": "append",
+  "seller": { "name": "Company Name" },
   "buyer": { "name": "Company Name" },
   "items": [
     {
@@ -40,22 +45,26 @@ Return valid JSON matching this structure:
       "unit_price": 0,
       "discount_percent": 0,
       "gst_percent": 18,
-      "gst_type": "IGST"
+      "gst_type": "IGST",
+      "unit": "pcs",
+      "hsn_code": "8471"
     }
   ],
-  "notes": "Any additional notes"
+  "target_item_description": "Item Name",
+  "remove_last_item": false,
+  "notes": "Any additional notes",
+  "terms": "Payment terms"
 }
 
-For corrections or additions, preserve existing items and add/modify as needed.
 Return ONLY valid JSON, no other text.`;
 
   const userMessage = existingInvoice
-    ? `User command: "${command}"\n\nExisting invoice items: ${JSON.stringify(existingInvoice.items || [])}`
+    ? `User command: "${command}"\n\nExisting invoice: ${JSON.stringify(existingInvoice)}`
     : `User command: "${command}"`;
 
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent?key=${API_KEY}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${API_KEY}`,
       {
         method: 'POST',
         headers: {
@@ -63,15 +72,9 @@ Return ONLY valid JSON, no other text.`;
         },
         body: JSON.stringify({
           system_instruction: {
-            parts: {
-              text: systemPrompt,
-            },
+            parts: [{ text: systemPrompt }],
           },
-          contents: {
-            parts: {
-              text: userMessage,
-            },
-          },
+          contents: [{ parts: [{ text: userMessage }] }],
           generationConfig: {
             maxOutputTokens: 1024,
             temperature: 0.7,
@@ -88,86 +91,148 @@ Return ONLY valid JSON, no other text.`;
 
     const data = await response.json();
     const content = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-
-    // Extract JSON from response (in case Gemini adds extra text)
     const jsonMatch = content.match(/\{[\s\S]*\}/);
+
     if (!jsonMatch) {
       console.warn('No JSON found in response:', content);
       return mockParse(command);
     }
 
-    const parsed = JSON.parse(jsonMatch[0]);
-    return normalizeParseOutput(parsed);
+    return normalizeParseOutput(JSON.parse(jsonMatch[0]));
   } catch (error) {
     console.error('Parse error:', error);
     return mockParse(command);
   }
 }
 
-/**
- * Normalize and calculate parsed invoice data
- */
-function normalizeParseOutput(data: any): Partial<Invoice> {
-  const items: InvoiceItem[] = (data.items || []).map((item: any) => {
-    const normalized = {
-      description: item.description || item.name || 'Item',
-      qty: parseInt(item.qty) || 1,
-      unit_price: parseNumber(item.unit_price) || 0,
-      discount_percent: parseNumber(item.discount_percent) || 0,
-      gst_percent: parseNumber(item.gst_percent) || 18,
-      gst_type: item.gst_type || 'IGST',
-      unit: item.unit || 'pcs',
-      hsn_code: item.hsn_code || '',
-    };
-    return calculateItemTotals(normalized) as InvoiceItem;
-  });
+function normalizeParseOutput(data: unknown): VoiceParsedCommand {
+  const raw = typeof data === 'object' && data !== null ? data as Record<string, unknown> : {};
 
-  const summary = calculateInvoiceSummary(items);
-
-  return {
-    buyer: {
-      name: data.buyer?.name || data.client || '',
-    },
-    items,
-    summary,
-    notes: data.notes || '',
+  const normalized = {
+    operation: raw.operation === 'update' || raw.operation === 'remove' ? raw.operation : 'append',
+    target_item_description: typeof raw.target_item_description === 'string' ? raw.target_item_description.trim() : undefined,
+    target_item_index: raw.target_item_index !== undefined ? parseInt(String(raw.target_item_index), 10) || undefined : undefined,
+    remove_last_item: raw.remove_last_item === true,
+    seller: normalizeParty(raw.seller),
+    buyer: normalizeParty(raw.buyer || (typeof raw.client === 'string' ? { name: raw.client } : undefined)),
+    items: Array.isArray(raw.items)
+      ? raw.items.map((item) => normalizeVoiceItem(item)).filter((item): item is VoiceParsedItem => item !== null)
+      : [],
+    notes: typeof raw.notes === 'string' ? raw.notes.trim() : undefined,
+    terms: typeof raw.terms === 'string' ? raw.terms.trim() : undefined,
   };
+
+  const validated = VoiceParsedCommandSchema.safeParse(normalized);
+  if (!validated.success) {
+    console.error('Voice command validation error:', validated.error.flatten());
+    return {
+      operation: 'append',
+      items: normalized.items,
+    };
+  }
+
+  return validated.data;
 }
 
-/**
- * Parse number handling Indian formats and currency symbols
- */
-function parseNumber(value: any): number {
-  if (typeof value === 'number') return value;
-  if (typeof value !== 'string') return 0;
+function normalizeParty(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== 'object') {
+    return undefined;
+  }
 
-  // Remove currency symbols and commas
+  const source = value as Record<string, unknown>;
+  const normalized = {
+    name: typeof source.name === 'string' ? source.name.trim() : undefined,
+    gstin: typeof source.gstin === 'string' ? source.gstin.trim() : undefined,
+    address: typeof source.address === 'string' ? source.address.trim() : undefined,
+    email: typeof source.email === 'string' ? source.email.trim() : undefined,
+    phone: typeof source.phone === 'string' ? source.phone.trim() : undefined,
+  };
+
+  return Object.values(normalized).some(Boolean) ? normalized : undefined;
+}
+
+function normalizeVoiceItem(item: unknown): VoiceParsedItem | null {
+  if (!item || typeof item !== 'object') {
+    return null;
+  }
+
+  const source = item as Record<string, unknown>;
+  const description = typeof source.description === 'string'
+    ? source.description.trim()
+    : typeof source.name === 'string'
+      ? source.name.trim()
+      : undefined;
+
+  const normalized = {
+    description,
+    qty: source.qty !== undefined ? Math.max(1, parseInt(String(source.qty), 10) || 1) : undefined,
+    unit_price: source.unit_price !== undefined ? parseNumber(source.unit_price) : undefined,
+    discount_percent: source.discount_percent !== undefined ? parseNumber(source.discount_percent) : undefined,
+    gst_percent: source.gst_percent !== undefined ? parseNumber(source.gst_percent) : undefined,
+    gst_type: source.gst_type === 'SGST' || source.gst_type === 'CGST'
+      ? source.gst_type
+      : source.gst_type === 'IGST'
+        ? 'IGST'
+        : undefined,
+    unit: typeof source.unit === 'string' ? source.unit.trim() : undefined,
+    hsn_code: typeof source.hsn_code === 'string' ? source.hsn_code.trim() : undefined,
+  };
+
+  if (!Object.values(normalized).some((value) => value !== undefined && value !== '')) {
+    return null;
+  }
+
+  return normalized;
+}
+
+function parseNumber(value: unknown): number {
+  if (typeof value === 'number') {
+    return value;
+  }
+
+  if (typeof value !== 'string') {
+    return 0;
+  }
+
   const cleaned = value.replace(/[₹$€£]/g, '').replace(/,/g, '').trim();
   return parseFloat(cleaned) || 0;
 }
 
-/**
- * Mock parser for demo/offline mode
- */
-function mockParse(command: string): Partial<Invoice> {
-  // Very basic extraction for demo
+function mockParse(command: string): VoiceParsedCommand {
+  if (/(remove|delete).*(last item|previous item)/i.test(command)) {
+    return {
+      operation: 'remove',
+      remove_last_item: true,
+      items: [],
+    };
+  }
+
+  if (/(remove|delete)/i.test(command)) {
+    const targetItem = command.match(/(?:remove|delete)\s+(.+?)(?:$|from|for)/i)?.[1]?.trim();
+    return {
+      operation: 'remove',
+      target_item_description: targetItem,
+      items: [],
+    };
+  }
+
   const clientMatch = command.match(/for\s+([A-Za-z0-9\s&]+?)(?:\.|$)/i);
   const clientName = clientMatch?.[1]?.trim() || 'Client';
 
   const qtyMatch = command.match(/(\d+)\s+(?:items?|(?:MacBook|iPhone|iPad|laptop|phone|device))/i);
-  const qty = parseInt(qtyMatch?.[1] || '1');
+  const qty = parseInt(qtyMatch?.[1] || '1', 10);
 
   const priceMatch = command.match(/(?:at|price|cost)\s+([₹\d,]+)/i);
-  const priceStr = priceMatch?.[1] || '10000';
-  const unitPrice = parseNumber(priceStr);
+  const unitPrice = parseNumber(priceMatch?.[1] || '10000');
 
   const gstMatch = command.match(/(\d+)%?\s+(?:gst|tax)/i);
-  const gstPercent = parseInt(gstMatch?.[1] || '18');
+  const gstPercent = parseInt(gstMatch?.[1] || '18', 10);
 
   const discountMatch = command.match(/(\d+)%?\s+discount/i);
-  const discountPercent = parseInt(discountMatch?.[1] || '0');
+  const discountPercent = parseInt(discountMatch?.[1] || '0', 10);
 
-  const itemName = command.match(/add\s+([A-Za-z0-9\s]+?)\s+(?:at|for|price)/i)?.[1]?.trim() || 'Item';
+  const itemName = command.match(/(?:add|update|change)\s+([A-Za-z0-9\s]+?)\s+(?:at|for|price)/i)?.[1]?.trim() || 'Item';
+  const operation = /(change|update|edit|correct|actually)/i.test(command) ? 'update' : 'append';
 
   const item = calculateItemTotals({
     description: itemName,
@@ -177,30 +242,52 @@ function mockParse(command: string): Partial<Invoice> {
     gst_percent: gstPercent,
     gst_type: 'IGST',
     unit: 'pcs',
-  }) as InvoiceItem;
+  }) as VoiceParsedItem;
 
   return {
+    operation,
     buyer: { name: clientName },
     items: [item],
+    target_item_description: operation === 'update' ? itemName : undefined,
   };
 }
 
-/**
- * Generate confirmation summary for voice commands
- * Example: "Got it: 3 MacBook Pros, ₹1,20,000 each, 18% GST, Reliance Industries. Add?"
- */
-export function generateConfirmationSummary(parsed: Partial<Invoice>): string {
-  if (!parsed.items || parsed.items.length === 0) {
-    return 'No items found. Please try again.';
+export function generateConfirmationSummary(parsed: VoiceParsedCommand): string {
+  if (parsed.operation === 'remove') {
+    if (parsed.remove_last_item) {
+      return 'Got it: remove the last line item?';
+    }
+
+    return parsed.target_item_description
+      ? `Got it: remove ${parsed.target_item_description}?`
+      : 'Got it: remove the selected item?';
   }
 
   const itemDescriptions = parsed.items.map((item) => {
-    const price = item.unit_price.toLocaleString('en-IN', { minimumFractionDigits: 0 });
-    return `${item.qty} × ${item.description} @ ₹${price}`;
+    const qty = item.qty ?? 1;
+    const description = item.description || 'item';
+    const price = item.unit_price !== undefined
+      ? ` @ ₹${item.unit_price.toLocaleString('en-IN', { minimumFractionDigits: 0 })}`
+      : '';
+
+    return `${qty} × ${description}${price}`;
   }).join(', ');
 
   const clientName = parsed.buyer?.name || 'Client';
   const gstInfo = parsed.items[0]?.gst_percent ? `, ${parsed.items[0].gst_percent}% GST` : '';
+  const notesInfo = parsed.notes ? ', note added' : '';
 
-  return `Got it: ${itemDescriptions}${gstInfo}, for ${clientName}. Add?`;
+  if (parsed.operation === 'update') {
+    if (itemDescriptions) {
+      return `Got it: update ${itemDescriptions}${gstInfo} for ${clientName}${notesInfo}?`;
+    }
+
+    return `Got it: update invoice details for ${clientName}${notesInfo}?`;
+  }
+
+  if (!itemDescriptions) {
+    return `Got it: update invoice details for ${clientName}${notesInfo}?`;
+  }
+
+  return `Got it: add ${itemDescriptions}${gstInfo}, for ${clientName}${notesInfo}?`;
 }

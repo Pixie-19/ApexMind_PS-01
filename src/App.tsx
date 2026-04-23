@@ -1,170 +1,799 @@
-import React, { useState } from 'react';
-import { Invoice } from './types/invoice';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Copy,
+  Download,
+  FileText,
+  LayoutDashboard,
+  Mic,
+  Moon,
+  Plus,
+  Save,
+  Settings,
+  Share2,
+  Sparkles,
+  Sun,
+  Upload,
+  User,
+} from 'lucide-react';
 import { VoiceOverlay } from './components/VoiceOverlay';
 import { InvoiceEditor } from './components/InvoiceEditor';
 import { InvoicePreview } from './components/InvoicePreview';
 import { Toaster } from './components/ui/toaster';
-import { 
-  Sparkles, 
-  LayoutDashboard, 
-  Settings, 
-  User, 
-  Plus, 
-  FileText, 
-  Share2, 
-  Download,
-  Mic,
-  Moon,
-  Sun,
-} from 'lucide-react';
+import { toast } from './hooks/use-toast';
+import { Invoice, Party, VoiceParsedCommand } from './types/invoice';
 import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from './components/ui/card';
-import { Button } from './components/ui/button';
+  copyToClipboard,
+  downloadCSV,
+  exportInvoiceToPDF,
+  generateInvoiceCSV,
+  generateShareableLink,
+  parseShareableLink,
+} from './utils/exportUtils';
 import {
-  generateInvoiceId,
-  getFutureDate,
-  calculateInvoiceSummary,
-  INVOICE_DEFAULTS,
-} from './utils/calculationEngine';
-import { exportInvoiceToPDF, generateShareableLink, copyToClipboard, downloadCSV, generateInvoiceCSV } from './utils/exportUtils';
+  applyVoiceCommandToInvoice,
+  createCustomerRecord,
+  createDefaultInvoice,
+  normalizeInvoice,
+} from './utils/invoiceState';
 import './App.css';
 
-const DEFAULT_INVOICE: Invoice = {
-  invoice_id: generateInvoiceId(),
-  date: new Date().toISOString().split('T')[0],
-  due_date: getFutureDate(INVOICE_DEFAULTS.DUE_DAYS),
-  seller: {
+type AppSection = 'workspace' | 'invoices' | 'customers' | 'settings';
+type LayoutMode = 'split' | 'editor' | 'preview';
+
+interface SavedInvoiceRecord {
+  id: string;
+  title: string;
+  invoice: Invoice;
+  updated_at: string;
+}
+
+interface SavedCustomerRecord {
+  id: string;
+  name: string;
+  buyer: Party;
+  updated_at: string;
+}
+
+interface AppPreferences {
+  layout: LayoutMode;
+  theme: 'light' | 'dark';
+  sellerProfile: Party;
+  profileBranding: Invoice['branding'];
+}
+
+const STORAGE_KEYS = {
+  invoice: 'invoiceforge/current-invoice',
+  invoices: 'invoiceforge/saved-invoices',
+  customers: 'invoiceforge/customers',
+  preferences: 'invoiceforge/preferences',
+};
+
+const DEFAULT_PREFERENCES: AppPreferences = {
+  layout: 'split',
+  theme: 'light',
+  sellerProfile: {
     name: 'InvoiceForge Solutions',
     gstin: '27AAAAA0000A1Z5',
     address: '123 Tech Park, Mumbai, Maharashtra',
+    email: '',
+    phone: '',
   },
-  buyer: {
-    name: 'Sample Client',
-    gstin: '',
-    address: '',
-  },
-  branding: {
-    primary_color: INVOICE_DEFAULTS.PRIMARY_COLOR,
+  profileBranding: {
+    primary_color: '#1D9E75',
+    secondary_color: '#F0F4F8',
     logo_url: '',
+    company_name: 'InvoiceForge Solutions',
   },
-  items: [
-    {
-      description: 'Initial Consultation',
-      qty: 1,
-      unit_price: 5000,
-      discount_percent: 0,
-      gst_percent: 18,
-      gst_type: 'IGST',
-      subtotal: 5000,
-      discount_amount: 0,
-      taxable_amount: 5000,
-      gst_amount: 900,
-      total: 5900,
-    }
-  ],
-  summary: {
-    subtotal: 5000,
-    total_discount: 0,
-    total_taxable: 5000,
-    total_gst: 900,
-    grand_total: 5900,
-    total_qty: 1,
-  },
-  notes: 'Thank you for your business!',
 };
 
-export default function App() {
-  const [invoice, setInvoice] = useState<Invoice>(DEFAULT_INVOICE);
-  const [isVoiceActive, setIsVoiceActive] = useState(false);
-  const [activeTab, setActiveTab] = useState<'editor' | 'preview'>('editor');
+function readStoredJson<T>(key: string): T | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
 
-  const handleVoiceData = (parsedData: Partial<Invoice>) => {
-    setInvoice(prev => {
-      const updated = { ...prev };
-      if (parsedData.buyer?.name) {
-        updated.buyer = { ...updated.buyer, name: parsedData.buyer.name };
-      }
-      if (parsedData.items && parsedData.items.length > 0) {
-        updated.items = [...updated.items, ...parsedData.items];
-      }
-      updated.summary = calculateInvoiceSummary(updated.items);
-      return updated;
-    });
+  const raw = window.localStorage.getItem(key);
+  if (!raw) {
+    return null;
+  }
+
+  try {
+    return JSON.parse(raw) as T;
+  } catch (error) {
+    console.error(`Failed to parse localStorage key ${key}`, error);
+    return null;
+  }
+}
+
+function sortByUpdatedAt<T extends { updated_at: string }>(items: T[]): T[] {
+  return [...items].sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+}
+
+function createInvoiceRecord(invoice: Invoice): SavedInvoiceRecord {
+  return {
+    id: invoice.invoice_id,
+    title: invoice.buyer.name ? `${invoice.buyer.name} • ${invoice.invoice_id}` : invoice.invoice_id,
+    invoice,
+    updated_at: new Date().toISOString(),
   };
+}
+
+export default function App() {
+  const [preferences, setPreferences] = useState<AppPreferences>(DEFAULT_PREFERENCES);
+  const [savedInvoices, setSavedInvoices] = useState<SavedInvoiceRecord[]>([]);
+  const [savedCustomers, setSavedCustomers] = useState<SavedCustomerRecord[]>([]);
+  const [invoice, setInvoice] = useState<Invoice>(() => createDefaultInvoice({
+    seller: DEFAULT_PREFERENCES.sellerProfile,
+    branding: DEFAULT_PREFERENCES.profileBranding,
+  }));
+  const [section, setSection] = useState<AppSection>('workspace');
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>('split');
+  const [isVoiceActive, setIsVoiceActive] = useState(false);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isSharing, setIsSharing] = useState(false);
+
+  const totalInvoiceRecords = savedInvoices.length;
+  const totalCustomerRecords = savedCustomers.length;
+
+  useEffect(() => {
+    const storedPreferences = readStoredJson<AppPreferences>(STORAGE_KEYS.preferences);
+    const nextPreferences = storedPreferences
+      ? {
+          ...DEFAULT_PREFERENCES,
+          ...storedPreferences,
+          sellerProfile: {
+            ...DEFAULT_PREFERENCES.sellerProfile,
+            ...storedPreferences.sellerProfile,
+          },
+          profileBranding: {
+            ...DEFAULT_PREFERENCES.profileBranding,
+            ...storedPreferences.profileBranding,
+          },
+        }
+      : DEFAULT_PREFERENCES;
+
+    const storedInvoices = readStoredJson<SavedInvoiceRecord[]>(STORAGE_KEYS.invoices) || [];
+    const storedCustomers = readStoredJson<SavedCustomerRecord[]>(STORAGE_KEYS.customers) || [];
+    const sharedInvoice = typeof window !== 'undefined' ? parseShareableLink(window.location.hash) : null;
+    const storedInvoice = readStoredJson<Invoice>(STORAGE_KEYS.invoice);
+    const initialInvoice = sharedInvoice
+      ? normalizeInvoice(sharedInvoice)
+      : storedInvoice
+        ? normalizeInvoice(storedInvoice)
+        : createDefaultInvoice({
+            seller: nextPreferences.sellerProfile,
+            branding: nextPreferences.profileBranding,
+          });
+
+    setPreferences(nextPreferences);
+    setLayoutMode(nextPreferences.layout || 'split');
+    setSavedInvoices(sortByUpdatedAt(storedInvoices));
+    setSavedCustomers(sortByUpdatedAt(storedCustomers));
+    setInvoice(initialInvoice);
+    setIsHydrated(true);
+
+    if (sharedInvoice) {
+      window.history.replaceState(null, '', window.location.pathname);
+      toast({
+        title: 'Shared invoice loaded',
+        description: 'The invoice was loaded from the shareable link.',
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isHydrated || typeof window === 'undefined') {
+      return;
+    }
+
+    window.localStorage.setItem(STORAGE_KEYS.preferences, JSON.stringify(preferences));
+  }, [preferences, isHydrated]);
+
+  useEffect(() => {
+    if (!isHydrated || typeof window === 'undefined') {
+      return;
+    }
+
+    window.localStorage.setItem(STORAGE_KEYS.invoice, JSON.stringify(invoice));
+  }, [invoice, isHydrated]);
+
+  useEffect(() => {
+    if (!isHydrated || typeof window === 'undefined') {
+      return;
+    }
+
+    window.localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(savedInvoices));
+  }, [savedInvoices, isHydrated]);
+
+  useEffect(() => {
+    if (!isHydrated || typeof window === 'undefined') {
+      return;
+    }
+
+    window.localStorage.setItem(STORAGE_KEYS.customers, JSON.stringify(savedCustomers));
+  }, [savedCustomers, isHydrated]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') {
+      return;
+    }
+
+    document.documentElement.dataset.theme = preferences.theme;
+  }, [preferences.theme]);
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      const sharedInvoice = parseShareableLink(window.location.hash);
+      if (!sharedInvoice) {
+        return;
+      }
+
+      setInvoice((previous) => normalizeInvoice(sharedInvoice, previous));
+      setSection('workspace');
+      setLayoutMode('preview');
+      window.history.replaceState(null, '', window.location.pathname);
+      toast({
+        title: 'Shared invoice opened',
+        description: 'Review the imported invoice before exporting or editing it.',
+      });
+    };
+
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
+
+  useEffect(() => {
+    if (!isHydrated) {
+      return;
+    }
+
+    const handleKeydown = (event: KeyboardEvent) => {
+      const modifierPressed = event.metaKey || event.ctrlKey;
+
+      if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 'm') {
+        event.preventDefault();
+        setIsVoiceActive(true);
+      }
+
+      if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 'x') {
+        event.preventDefault();
+        void handleExportPdf();
+      }
+
+      if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 'l') {
+        event.preventDefault();
+        void handleShareInvoice();
+      }
+
+      if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        saveCurrentInvoice();
+      }
+
+      if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        createNewInvoice();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeydown);
+    return () => window.removeEventListener('keydown', handleKeydown);
+  }, [invoice, isHydrated, layoutMode, preferences]);
+
+  const workspaceStats = useMemo(() => {
+    return [
+      {
+        label: 'Line Items',
+        value: invoice.items.length,
+        hint: invoice.items.length >= 25 ? 'Large invoice mode is on' : 'Fast editing enabled',
+      },
+      {
+        label: 'Saved Invoices',
+        value: totalInvoiceRecords,
+        hint: 'Stored locally in this browser',
+      },
+      {
+        label: 'Customers',
+        value: totalCustomerRecords,
+        hint: 'Buyer presets for faster invoicing',
+      },
+    ];
+  }, [invoice.items.length, totalCustomerRecords, totalInvoiceRecords]);
+
+  function updateInvoice(nextInvoice: Invoice | ((previous: Invoice) => Invoice)) {
+    setInvoice((previous) => {
+      const candidate = typeof nextInvoice === 'function' ? nextInvoice(previous) : nextInvoice;
+      return normalizeInvoice(candidate, previous);
+    });
+  }
+
+  function updatePreferences(partial: Partial<AppPreferences>) {
+    setPreferences((previous) => ({
+      ...previous,
+      ...partial,
+      sellerProfile: partial.sellerProfile ? { ...previous.sellerProfile, ...partial.sellerProfile } : previous.sellerProfile,
+      profileBranding: partial.profileBranding ? { ...previous.profileBranding, ...partial.profileBranding } : previous.profileBranding,
+    }));
+  }
+
+  function handleLayoutChange(nextLayout: LayoutMode) {
+    setLayoutMode(nextLayout);
+    updatePreferences({ layout: nextLayout });
+  }
+
+  function handleInvoiceChange(nextInvoice: Invoice) {
+    updateInvoice(nextInvoice);
+  }
+
+  function handleVoiceData(parsedCommand: VoiceParsedCommand) {
+    updateInvoice((previousInvoice) => applyVoiceCommandToInvoice(previousInvoice, parsedCommand));
+    toast({
+      title: 'Voice command applied',
+      description: parsedCommand.operation === 'remove' ? 'The requested item was removed.' : 'Invoice updated from voice input.',
+    });
+  }
+
+  async function handleExportPdf() {
+    const previewElement = document.querySelector('[data-export-root="invoice"]') as HTMLElement | null;
+
+    if (!previewElement) {
+      toast({
+        title: 'Preview unavailable',
+        description: 'Open the workspace preview before exporting the invoice.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    try {
+      setIsExporting(true);
+      await exportInvoiceToPDF(previewElement, invoice.invoice_id);
+      toast({
+        title: 'PDF exported',
+        description: `${invoice.invoice_id}.pdf has been downloaded.`,
+      });
+    } catch (error) {
+      console.error(error);
+      toast({
+        title: 'Export failed',
+        description: 'The invoice preview could not be exported as PDF.',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsExporting(false);
+    }
+  }
+
+  async function handleShareInvoice() {
+    try {
+      setIsSharing(true);
+
+      const shareUrl = generateShareableLink(invoice);
+
+      if (!shareUrl || shareUrl.length > 4000) {
+        toast({
+          title: 'Invoice too large to share by URL',
+          description: 'Large invoices should be saved/exported instead of shared as a compressed link.',
+          variant: 'destructive',
+        });
+        return;
+      }
+      const copied = await copyToClipboard(shareUrl);
+
+      if (!copied) {
+        toast({
+          title: 'Could not copy the link',
+          description: 'The browser blocked clipboard access. Try again manually.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
+      toast({
+        title: 'Shareable link copied',
+        description: 'Anyone with the link can open this invoice in the app.',
+      });
+    } finally {
+      setIsSharing(false);
+    }
+  }
+
+  function handleDownloadCsv() {
+    const csv = generateInvoiceCSV(invoice);
+    downloadCSV(csv, `${invoice.invoice_id}.csv`);
+    toast({
+      title: 'CSV exported',
+      description: `${invoice.invoice_id}.csv has been downloaded.`,
+    });
+  }
+
+  function saveCurrentInvoice() {
+    const record = createInvoiceRecord(invoice);
+    setSavedInvoices((previous) => sortByUpdatedAt([record, ...previous.filter((item) => item.id !== record.id)]));
+
+    if (invoice.buyer.name && invoice.buyer.name !== 'Client') {
+      const customerRecord = createCustomerRecord(invoice.buyer);
+      setSavedCustomers((previous) => sortByUpdatedAt([
+        customerRecord,
+        ...previous.filter((item) => item.id !== customerRecord.id),
+      ]));
+    }
+
+    updatePreferences({
+      sellerProfile: invoice.seller,
+      profileBranding: invoice.branding,
+    });
+
+    toast({
+      title: 'Invoice saved locally',
+      description: `Saved ${record.title}.`,
+    });
+  }
+
+  function createNewInvoice() {
+    const nextInvoice = createDefaultInvoice({
+      seller: preferences.sellerProfile,
+      branding: preferences.profileBranding,
+    });
+
+    updateInvoice(nextInvoice);
+    setSection('workspace');
+    handleLayoutChange('split');
+    toast({
+      title: 'New invoice ready',
+      description: 'A fresh invoice has been created using your saved seller profile.',
+    });
+  }
+
+  function loadSavedInvoice(record: SavedInvoiceRecord) {
+    updateInvoice(record.invoice);
+    setSection('workspace');
+    handleLayoutChange('split');
+  }
+
+  function applyCustomerToInvoice(customer: SavedCustomerRecord) {
+    updateInvoice({
+      ...invoice,
+      buyer: customer.buyer,
+    });
+    setSection('workspace');
+    toast({
+      title: 'Customer loaded',
+      description: `${customer.name} has been applied to the buyer section.`,
+    });
+  }
+
+  function updateSellerProfile(field: keyof Party, value: string) {
+    const nextSellerProfile = {
+      ...preferences.sellerProfile,
+      [field]: value,
+    };
+
+    updatePreferences({ sellerProfile: nextSellerProfile });
+
+    updateInvoice({
+      ...invoice,
+      seller: {
+        ...invoice.seller,
+        [field]: value,
+      },
+      branding: field === 'name'
+        ? {
+            ...invoice.branding,
+            company_name: invoice.branding.company_name === invoice.seller.name ? value : invoice.branding.company_name,
+          }
+        : invoice.branding,
+    });
+  }
+
+  function updateBrandingPreference(field: keyof Invoice['branding'], value: string) {
+    const nextBranding = {
+      ...preferences.profileBranding,
+      [field]: value,
+    };
+
+    updatePreferences({ profileBranding: nextBranding });
+    updateInvoice({
+      ...invoice,
+      branding: {
+        ...invoice.branding,
+        [field]: value,
+      },
+    });
+  }
+
+  function toggleTheme() {
+    updatePreferences({ theme: preferences.theme === 'light' ? 'dark' : 'light' });
+  }
+
+  const navItems: Array<{ id: AppSection; label: string; icon: React.ComponentType<{ className?: string }>; }> = [
+    { id: 'workspace', label: 'Workspace', icon: LayoutDashboard },
+    { id: 'invoices', label: 'Invoices', icon: FileText },
+    { id: 'customers', label: 'Customers', icon: User },
+    { id: 'settings', label: 'Settings', icon: Settings },
+  ];
 
   return (
-    <div className="flex h-screen w-full bg-background text-foreground overflow-hidden font-sans">
-      <aside className="w-16 md:w-20 border-r border-border flex flex-col items-center py-6 gap-8 bg-card/30 backdrop-blur-md">
-        <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center shadow-lg shadow-primary/20">
-          <Sparkles className="text-white w-6 h-6" />
+    <div className="app-shell">
+      <aside className="app-sidebar">
+        <div className="app-sidebar-brand">
+          <Sparkles className="app-sidebar-brand-icon" />
         </div>
-        <nav className="flex flex-col gap-4 flex-1">
-          <Button variant="ghost" size="icon" className="w-12 h-12 rounded-xl bg-primary/10 text-primary">
-            <LayoutDashboard className="w-6 h-6" />
-          </Button>
-          <Button variant="ghost" size="icon" className="w-12 h-12 rounded-xl text-muted-foreground">
-            <FileText className="w-6 h-6" />
-          </Button>
-          <Button variant="ghost" size="icon" className="w-12 h-12 rounded-xl text-muted-foreground">
-            <User className="w-6 h-6" />
-          </Button>
-          <Button variant="ghost" size="icon" className="w-12 h-12 rounded-xl text-muted-foreground">
-            <Settings className="w-6 h-6" />
-          </Button>
+
+        <nav className="app-sidebar-nav" aria-label="Primary">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`app-icon-button ${section === item.id ? 'is-active' : ''}`}
+                aria-label={item.label}
+                onClick={() => setSection(item.id)}
+              >
+                <Icon className="app-icon" />
+              </button>
+            );
+          })}
         </nav>
-        <Button variant="ghost" size="icon" className="w-12 h-12 rounded-xl text-muted-foreground">
-          <Moon className="w-6 h-6" />
-        </Button>
+
+        <button type="button" className="app-icon-button" aria-label="Toggle theme" onClick={toggleTheme}>
+          {preferences.theme === 'light' ? <Moon className="app-icon" /> : <Sun className="app-icon" />}
+        </button>
       </aside>
 
-      <main className="flex-1 flex flex-col overflow-hidden relative">
-        <header className="h-16 border-b border-border flex items-center justify-between px-6 bg-card/20 backdrop-blur-sm z-10">
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold tracking-tight">Invoice<span className="text-primary">Forge</span></h1>
-            <div className="ml-4 px-2 py-0.5 bg-primary/10 text-primary text-[10px] uppercase font-bold rounded tracking-wider border border-primary/20">Pro</div>
-          </div>
-          <div className="flex items-center gap-3">
-            <div className="hidden md:flex bg-secondary/50 p-1 rounded-lg border border-border mr-4">
-              <Button variant={activeTab === 'editor' ? 'default' : 'ghost'} size="sm" onClick={() => setActiveTab('editor')}>Editor</Button>
-              <Button variant={activeTab === 'preview' ? 'default' : 'ghost'} size="sm" onClick={() => setActiveTab('preview')}>Preview</Button>
+      <main className="app-main">
+        <header className="app-header">
+          <div className="app-title-row">
+            <div>
+              <h1 className="app-brand">
+                {section === 'workspace' ? 'Invoice' : ''}
+                <span>{section === 'workspace' ? 'Forge' : navItems.find((item) => item.id === section)?.label}</span>
+              </h1>
+              <p className="app-subtitle">
+                {section === 'workspace' && 'Create, preview, export, and share GST invoices with saved seller/customer context.'}
+                {section === 'invoices' && 'Saved locally in this browser so you can reopen drafts without leaving the app.'}
+                {section === 'customers' && 'Reusable buyer presets to avoid retyping customer details every time.'}
+                {section === 'settings' && 'Control seller identity, invoice branding, theme, and workflow defaults.'}
+              </p>
             </div>
-            <Button size="sm" className="bg-primary hover:bg-primary/90 text-white gap-2" onClick={() => setIsVoiceActive(true)}>
-              <Mic className="w-4 h-4" />
-              <span>Voice</span>
-            </Button>
-            <Button variant="outline" size="sm" className="hidden sm:flex gap-2" onClick={() => exportInvoiceToPDF('invoice-preview')}>
-              <Download className="w-4 h-4" />
-              <span>Export</span>
-            </Button>
+            <span className="app-pro-badge">Gemini</span>
+          </div>
+
+          <div className="app-header-actions">
+            {section === 'workspace' && (
+              <div className="app-layout-switcher" role="tablist" aria-label="Layout">
+                {(['split', 'editor', 'preview'] as LayoutMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`app-layout-button ${layoutMode === mode ? 'is-selected' : ''}`}
+                    onClick={() => handleLayoutChange(mode)}
+                  >
+                    {mode[0].toUpperCase() + mode.slice(1)}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <button type="button" className="app-tertiary-button" onClick={saveCurrentInvoice}>
+              <Save className="app-button-icon" />
+              <span>Save</span>
+            </button>
+
+            {section === 'workspace' && (
+              <>
+                <button type="button" className="app-primary-button" onClick={() => setIsVoiceActive(true)}>
+                  <Mic className="app-button-icon" />
+                  <span>Voice</span>
+                </button>
+
+                <button type="button" className="app-secondary-button" onClick={() => { void handleShareInvoice(); }} disabled={isSharing}>
+                  <Share2 className="app-button-icon" />
+                  <span>{isSharing ? 'Sharing...' : 'Share'}</span>
+                </button>
+
+                <button type="button" className="app-secondary-button" onClick={handleDownloadCsv}>
+                  <Upload className="app-button-icon" />
+                  <span>CSV</span>
+                </button>
+
+                <button type="button" className="app-secondary-button" onClick={() => { void handleExportPdf(); }} disabled={isExporting}>
+                  <Download className="app-button-icon" />
+                  <span>{isExporting ? 'Exporting...' : 'Export'}</span>
+                </button>
+              </>
+            )}
           </div>
         </header>
 
-        <div className="flex-1 overflow-hidden p-6 relative">
-          <div className="h-full flex gap-6 overflow-hidden">
-            <div className={`flex-1 flex flex-col gap-4 ${activeTab === 'preview' ? 'hidden md:flex max-w-sm lg:max-w-md' : 'flex'}`}>
-              <Card className="flex-1 border-border/50 bg-card/40 backdrop-blur-md flex flex-col overflow-hidden shadow-none">
-                <CardHeader className="py-4 px-6 border-b border-border/50 shrink-0">
-                   <CardTitle className="text-lg">Invoice Details</CardTitle>
-                </CardHeader>
-                <CardContent className="flex-1 overflow-y-auto p-4 scrollbar-hide">
-                  <InvoiceEditor invoice={invoice} onChange={setInvoice} />
-                </CardContent>
-              </Card>
-            </div>
-            <div className={`flex-[1.5] flex flex-col gap-4 ${activeTab === 'editor' ? 'hidden md:flex' : 'flex'}`}>
-               <Card className="flex-1 border-border/50 shadow-2xl bg-white text-black overflow-hidden relative">
-                  <div className="h-full overflow-y-auto" id="invoice-preview">
-                    <InvoicePreview invoice={invoice} />
+        <div className="app-content">
+          {section === 'workspace' && (
+            <>
+              <div className="workspace-summary-grid">
+                {workspaceStats.map((stat) => (
+                  <div key={stat.label} className="workspace-summary-card">
+                    <span className="workspace-summary-label">{stat.label}</span>
+                    <strong className="workspace-summary-value">{stat.value}</strong>
+                    <p className="workspace-summary-hint">{stat.hint}</p>
                   </div>
-               </Card>
+                ))}
+              </div>
+
+              <div className="app-panels">
+                {(layoutMode === 'split' || layoutMode === 'editor') && (
+                  <section className={`app-editor-column ${layoutMode === 'preview' ? 'mobile-hidden' : ''}`}>
+                    <div className="panel-surface panel-surface-editor">
+                      <div className="panel-header">Invoice Details</div>
+                      <div className="panel-content panel-scrollbar">
+                        <InvoiceEditor invoice={invoice} onChange={handleInvoiceChange} />
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {(layoutMode === 'split' || layoutMode === 'preview') && (
+                  <section className="app-preview-column">
+                    <div className="panel-surface panel-surface-preview">
+                      <div className="panel-header panel-header-preview">
+                        <span>Invoice Preview</span>
+                        <span className="panel-header-meta">{invoice.items.length} items • {invoice.summary.total_qty} units</span>
+                      </div>
+                      <div className="preview-scroll" id="invoice-preview" data-export-root="invoice">
+                        <InvoicePreview invoice={invoice} onExport={() => { void handleExportPdf(); }} />
+                      </div>
+                    </div>
+                  </section>
+                )}
+              </div>
+            </>
+          )}
+
+          {section === 'invoices' && (
+            <div className="library-panel">
+              <div className="library-toolbar">
+                <button type="button" className="app-primary-button" onClick={createNewInvoice}>
+                  <Plus className="app-button-icon" />
+                  <span>New Invoice</span>
+                </button>
+              </div>
+
+              <div className="library-list">
+                {savedInvoices.length === 0 && (
+                  <div className="library-empty-state">
+                    <FileText className="library-empty-icon" />
+                    <h2>No saved invoices yet</h2>
+                    <p>Save invoices locally to reopen them later from this panel.</p>
+                  </div>
+                )}
+
+                {savedInvoices.map((record) => (
+                  <button key={record.id} type="button" className="library-card" onClick={() => loadSavedInvoice(record)}>
+                    <div>
+                      <strong>{record.title}</strong>
+                      <p>Updated {new Date(record.updated_at).toLocaleString()}</p>
+                    </div>
+                    <CheckCircle2 className="library-card-icon" />
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
+
+          {section === 'customers' && (
+            <div className="library-panel">
+              <div className="library-toolbar">
+                <button type="button" className="app-primary-button" onClick={() => setSection('workspace')}>
+                  <Plus className="app-button-icon" />
+                  <span>Create from Workspace</span>
+                </button>
+              </div>
+
+              <div className="library-list">
+                {savedCustomers.length === 0 && (
+                  <div className="library-empty-state">
+                    <User className="library-empty-icon" />
+                    <h2>No saved customers yet</h2>
+                    <p>Saving invoices will automatically capture buyers as reusable customer presets.</p>
+                  </div>
+                )}
+
+                {savedCustomers.map((customer) => (
+                  <button key={customer.id} type="button" className="library-card" onClick={() => applyCustomerToInvoice(customer)}>
+                    <div>
+                      <strong>{customer.name}</strong>
+                      <p>{customer.buyer.gstin || customer.buyer.email || 'No GSTIN/email saved'}</p>
+                    </div>
+                    <Copy className="library-card-icon" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {section === 'settings' && (
+            <div className="settings-grid">
+              <div className="settings-card">
+                <h2>Seller Profile</h2>
+                <div className="settings-field-grid">
+                  <label className="settings-field">
+                    <span>Seller Name</span>
+                    <input value={preferences.sellerProfile.name} onChange={(event) => updateSellerProfile('name', event.target.value)} />
+                  </label>
+                  <label className="settings-field">
+                    <span>GSTIN</span>
+                    <input value={preferences.sellerProfile.gstin || ''} onChange={(event) => updateSellerProfile('gstin', event.target.value)} />
+                  </label>
+                  <label className="settings-field">
+                    <span>Email</span>
+                    <input value={preferences.sellerProfile.email || ''} onChange={(event) => updateSellerProfile('email', event.target.value)} />
+                  </label>
+                  <label className="settings-field">
+                    <span>Phone</span>
+                    <input value={preferences.sellerProfile.phone || ''} onChange={(event) => updateSellerProfile('phone', event.target.value)} />
+                  </label>
+                  <label className="settings-field settings-field-wide">
+                    <span>Address</span>
+                    <textarea rows={4} value={preferences.sellerProfile.address || ''} onChange={(event) => updateSellerProfile('address', event.target.value)} />
+                  </label>
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <h2>Branding</h2>
+                <div className="settings-field-grid">
+                  <label className="settings-field">
+                    <span>Header Name</span>
+                    <input value={preferences.profileBranding.company_name || ''} onChange={(event) => updateBrandingPreference('company_name', event.target.value)} />
+                  </label>
+                  <label className="settings-field">
+                    <span>Logo URL</span>
+                    <input value={preferences.profileBranding.logo_url || ''} onChange={(event) => updateBrandingPreference('logo_url', event.target.value)} />
+                  </label>
+                  <label className="settings-field">
+                    <span>Primary Color</span>
+                    <input type="color" value={preferences.profileBranding.primary_color || '#1D9E75'} onChange={(event) => updateBrandingPreference('primary_color', event.target.value)} />
+                  </label>
+                  <label className="settings-field">
+                    <span>Secondary Color</span>
+                    <input type="color" value={preferences.profileBranding.secondary_color || '#F0F4F8'} onChange={(event) => updateBrandingPreference('secondary_color', event.target.value)} />
+                  </label>
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <h2>Workflow</h2>
+                <div className="settings-field-grid">
+                  <label className="settings-field">
+                    <span>Default Layout</span>
+                    <select value={preferences.layout} onChange={(event) => handleLayoutChange(event.target.value as LayoutMode)}>
+                      <option value="split">Split</option>
+                      <option value="editor">Editor</option>
+                      <option value="preview">Preview</option>
+                    </select>
+                  </label>
+                  <label className="settings-field">
+                    <span>Theme</span>
+                    <select value={preferences.theme} onChange={(event) => updatePreferences({ theme: event.target.value as AppPreferences['theme'] })}>
+                      <option value="light">Light</option>
+                      <option value="dark">Dark</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
+        <VoiceOverlay
+          isOpen={isVoiceActive}
+          onClose={() => setIsVoiceActive(false)}
+          onConfirm={handleVoiceData}
+          existingInvoice={invoice}
+        />
+        <Toaster />
       </main>
     </div>
   );
