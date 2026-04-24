@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import { Invoice, InvoiceItem } from '../types/invoice';
+import { Customer, customerToParty } from '../utils/customerManager';
 import { calculateInvoiceSummary } from '../utils/calculationEngine';
+import { generateGSTIN } from '../utils/generateCodes';
 import { normalizeInvoiceItem } from '../utils/invoiceState';
+import { CustomerDropdown } from './CustomerDropdown';
 import '../css/invoice-editor.css';
 
 interface InvoiceEditorProps {
@@ -49,11 +52,32 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
       updated = cloned;
     }
 
-    if (path === 'seller.name' && (!updated.branding.company_name || updated.branding.company_name === invoice.seller.name)) {
-      updated.branding = { ...updated.branding, company_name: value };
+    // Auto-generate GSTIN when seller name changes
+    if (path === 'seller.name' && value.trim()) {
+      updated.seller = {
+        ...updated.seller,
+        gstin: generateGSTIN(value),
+      };
+      // Also update branding company name
+      if (!updated.branding.company_name || updated.branding.company_name === invoice.seller.name) {
+        updated.branding = { ...updated.branding, company_name: value };
+      }
+    }
+
+    // Auto-generate GSTIN when buyer name changes
+    if (path === 'buyer.name' && value.trim()) {
+      updated.buyer = {
+        ...updated.buyer,
+        gstin: generateGSTIN(value),
+      };
     }
 
     onChange(updated);
+  };
+
+  const handleSelectCustomer = (customer: Customer) => {
+    const partyData = customerToParty(customer);
+    updateField('buyer', partyData);
   };
 
   const updateItem = (index: number, updates: Partial<InvoiceItem>) => {
@@ -141,7 +165,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
               <label>Company Name</label>
               <input
                 type="text"
-                value={invoice.seller?.name || ''}
+                value={invoice.seller?.name !== undefined ? invoice.seller.name : ''}
                 onChange={(e) => updateField('seller.name', e.target.value)}
                 placeholder="Your Company Name"
               />
@@ -151,7 +175,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
                 <label>GSTIN</label>
                 <input
                   type="text"
-                  value={invoice.seller?.gstin || ''}
+                  value={invoice.seller?.gstin !== undefined ? invoice.seller.gstin : ''}
                   onChange={(e) => updateField('seller.gstin', e.target.value)}
                   placeholder="27AABCT1234H1Z0"
                 />
@@ -160,7 +184,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
                 <label>Phone</label>
                 <input
                   type="tel"
-                  value={invoice.seller?.phone || ''}
+                  value={invoice.seller?.phone !== undefined ? invoice.seller.phone : ''}
                   onChange={(e) => updateField('seller.phone', e.target.value)}
                   placeholder="+91 98765 43210"
                 />
@@ -169,7 +193,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
                 <label>Email</label>
                 <input
                   type="email"
-                  value={invoice.seller?.email || ''}
+                  value={invoice.seller?.email !== undefined ? invoice.seller.email : ''}
                   onChange={(e) => updateField('seller.email', e.target.value)}
                   placeholder="contact@company.com"
                 />
@@ -178,7 +202,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
             <div className="form-group">
               <label>Address</label>
               <textarea
-                value={invoice.seller?.address || ''}
+                value={invoice.seller?.address !== undefined ? invoice.seller.address : ''}
                 onChange={(e) => updateField('seller.address', e.target.value)}
                 placeholder="Office address"
                 rows={3}
@@ -199,7 +223,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
               <label>Invoice Header Name</label>
               <input
                 type="text"
-                value={invoice.branding?.company_name || ''}
+                value={invoice.branding?.company_name !== undefined ? invoice.branding.company_name : ''}
                 onChange={(e) => updateField('branding.company_name', e.target.value)}
                 placeholder="Displayed at top of invoice"
               />
@@ -208,7 +232,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
               <label>Logo URL</label>
               <input
                 type="url"
-                value={invoice.branding?.logo_url || ''}
+                value={invoice.branding?.logo_url !== undefined ? invoice.branding.logo_url : ''}
                 onChange={(e) => updateField('branding.logo_url', e.target.value)}
                 placeholder="https://example.com/logo.png"
               />
@@ -244,10 +268,18 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
         {expandedSections.has('buyer') && (
           <div className="section-content">
             <div className="form-group">
+              <label>Load from Saved Customers</label>
+              <CustomerDropdown
+                onSelect={handleSelectCustomer}
+                currentValue={invoice.buyer?.name}
+              />
+            </div>
+
+            <div className="form-group">
               <label>Company Name</label>
               <input
                 type="text"
-                value={invoice.buyer?.name || ''}
+                value={invoice.buyer?.name !== undefined ? invoice.buyer.name : ''}
                 onChange={(e) => updateField('buyer.name', e.target.value)}
                 placeholder="Client/Customer Name"
               />
@@ -257,7 +289,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
                 <label>GSTIN</label>
                 <input
                   type="text"
-                  value={invoice.buyer?.gstin || ''}
+                  value={invoice.buyer?.gstin !== undefined ? invoice.buyer.gstin : ''}
                   onChange={(e) => updateField('buyer.gstin', e.target.value)}
                   placeholder="27AABCT1234H1Z0"
                 />
@@ -266,7 +298,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
                 <label>Phone</label>
                 <input
                   type="tel"
-                  value={invoice.buyer?.phone || ''}
+                  value={invoice.buyer?.phone !== undefined ? invoice.buyer.phone : ''}
                   onChange={(e) => updateField('buyer.phone', e.target.value)}
                   placeholder="+91 98765 43210"
                 />
@@ -275,7 +307,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
                 <label>Email</label>
                 <input
                   type="email"
-                  value={invoice.buyer?.email || ''}
+                  value={invoice.buyer?.email !== undefined ? invoice.buyer.email : ''}
                   onChange={(e) => updateField('buyer.email', e.target.value)}
                   placeholder="customer@company.com"
                 />
@@ -284,7 +316,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
             <div className="form-group">
               <label>Address</label>
               <textarea
-                value={invoice.buyer?.address || ''}
+                value={invoice.buyer?.address !== undefined ? invoice.buyer.address : ''}
                 onChange={(e) => updateField('buyer.address', e.target.value)}
                 placeholder="Delivery address"
                 rows={3}
@@ -474,7 +506,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
             <div className="form-group">
               <label>Additional Notes</label>
               <textarea
-                value={invoice.notes || ''}
+                value={invoice.notes !== undefined ? invoice.notes : ''}
                 onChange={(e) => updateField('notes', e.target.value)}
                 placeholder="Special instructions, discounts, or notes"
                 rows={3}
@@ -483,7 +515,7 @@ export function InvoiceEditor({ invoice, onChange }: InvoiceEditorProps) {
             <div className="form-group">
               <label>Terms & Conditions</label>
               <textarea
-                value={invoice.terms || ''}
+                value={invoice.terms !== undefined ? invoice.terms : ''}
                 onChange={(e) => updateField('terms', e.target.value)}
                 placeholder="Payment terms and conditions"
                 rows={3}

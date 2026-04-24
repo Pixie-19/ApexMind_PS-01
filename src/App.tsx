@@ -19,9 +19,12 @@ import {
 import { VoiceOverlay } from './components/VoiceOverlay';
 import { InvoiceEditor } from './components/InvoiceEditor';
 import { InvoicePreview } from './components/InvoicePreview';
+import { CustomerDropdown } from './components/CustomerDropdown';
+import { CustomerDashboard } from './components/CustomerDashboard';
 import { Toaster } from './components/ui/toaster';
 import { toast } from './hooks/use-toast';
 import { Invoice, Party, VoiceParsedCommand } from './types/invoice';
+import { Customer, upsertCustomer, getCustomers, customerToParty } from './utils/customerManager';
 import {
   copyToClipboard,
   downloadCSV,
@@ -34,6 +37,7 @@ import {
   applyVoiceCommandToInvoice,
   createCustomerRecord,
   createDefaultInvoice,
+  createEmptyInvoice,
   normalizeInvoice,
 } from './utils/invoiceState';
 import './App.css';
@@ -251,26 +255,49 @@ export default function App() {
     const handleKeydown = (event: KeyboardEvent) => {
       const modifierPressed = event.metaKey || event.ctrlKey;
 
-      if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 'm') {
+      // Ctrl+Shift+I or Cmd+Shift+I - Open voice overlay
+      if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 'i') {
         event.preventDefault();
         setIsVoiceActive(true);
       }
 
+      // Esc - Close voice overlay
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setIsVoiceActive(false);
+      }
+
+      // Ctrl+Shift+E or Cmd+Shift+E - Toggle editor layout
+      if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 'e') {
+        event.preventDefault();
+        setLayoutMode((prev) => (prev === 'editor' ? 'split' : 'editor'));
+      }
+
+      // Ctrl+Shift+P or Cmd+Shift+P - Toggle preview layout
+      if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 'p') {
+        event.preventDefault();
+        setLayoutMode((prev) => (prev === 'preview' ? 'split' : 'preview'));
+      }
+
+      // Ctrl+Shift+X or Cmd+Shift+X - Export as PDF
       if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 'x') {
         event.preventDefault();
         void handleExportPdf();
       }
 
+      // Ctrl+Shift+L or Cmd+Shift+L - Generate shareable link
       if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 'l') {
         event.preventDefault();
         void handleShareInvoice();
       }
 
+      // Ctrl+Shift+S or Cmd+Shift+S - Save invoice
       if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 's') {
         event.preventDefault();
         saveCurrentInvoice();
       }
 
+      // Ctrl+Shift+N or Cmd+Shift+N - New invoice
       if (modifierPressed && event.shiftKey && event.key.toLowerCase() === 'n') {
         event.preventDefault();
         createNewInvoice();
@@ -412,6 +439,12 @@ export default function App() {
     const record = createInvoiceRecord(invoice);
     setSavedInvoices((previous) => sortByUpdatedAt([record, ...previous.filter((item) => item.id !== record.id)]));
 
+    // Save customer to new system if buyer has a valid name
+    if (invoice.buyer.name && invoice.buyer.name !== '') {
+      upsertCustomer(invoice.buyer);
+    }
+
+    // Also maintain old system for backward compatibility
     if (invoice.buyer.name && invoice.buyer.name !== 'Client') {
       const customerRecord = createCustomerRecord(invoice.buyer);
       setSavedCustomers((previous) => sortByUpdatedAt([
@@ -432,17 +465,14 @@ export default function App() {
   }
 
   function createNewInvoice() {
-    const nextInvoice = createDefaultInvoice({
-      seller: preferences.sellerProfile,
-      branding: preferences.profileBranding,
-    });
+    const nextInvoice = createEmptyInvoice();
 
     updateInvoice(nextInvoice);
     setSection('workspace');
     handleLayoutChange('split');
     toast({
       title: 'New invoice ready',
-      description: 'A fresh invoice has been created using your saved seller profile.',
+      description: 'A blank invoice has been created. Fill in the details to get started.',
     });
   }
 
@@ -458,6 +488,20 @@ export default function App() {
       buyer: customer.buyer,
     });
     setSection('workspace');
+    toast({
+      title: 'Customer loaded',
+      description: `${customer.name} has been applied to the buyer section.`,
+    });
+  }
+
+  function applyCustomerFromDashboard(customer: Customer) {
+    const partyData = customerToParty(customer);
+    updateInvoice({
+      ...invoice,
+      buyer: partyData,
+    });
+    setSection('workspace');
+    handleLayoutChange('split');
     toast({
       title: 'Customer loaded',
       description: `${customer.name} has been applied to the buyer section.`,
@@ -683,33 +727,12 @@ export default function App() {
           )}
 
           {section === 'customers' && (
-            <div className="library-panel">
-              <div className="library-toolbar">
-                <button type="button" className="app-primary-button" onClick={() => setSection('workspace')}>
-                  <Plus className="app-button-icon" />
-                  <span>Create from Workspace</span>
-                </button>
-              </div>
-
-              <div className="library-list">
-                {savedCustomers.length === 0 && (
-                  <div className="library-empty-state">
-                    <User className="library-empty-icon" />
-                    <h2>No saved customers yet</h2>
-                    <p>Saving invoices will automatically capture buyers as reusable customer presets.</p>
-                  </div>
-                )}
-
-                {savedCustomers.map((customer) => (
-                  <button key={customer.id} type="button" className="library-card" onClick={() => applyCustomerToInvoice(customer)}>
-                    <div>
-                      <strong>{customer.name}</strong>
-                      <p>{customer.buyer.gstin || customer.buyer.email || 'No GSTIN/email saved'}</p>
-                    </div>
-                    <Copy className="library-card-icon" />
-                  </button>
-                ))}
-              </div>
+            <div className="app-content-panel">
+              <CustomerDashboard
+                customers={getCustomers()}
+                invoices={savedInvoices.map(r => r.invoice)}
+                onSelectCustomer={applyCustomerFromDashboard}
+              />
             </div>
           )}
 

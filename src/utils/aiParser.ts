@@ -6,6 +6,8 @@ import {
 } from '../types/invoice';
 import { calculateItemTotals } from './calculationEngine';
 import { generateGSTIN, generateHSNCode } from './generateCodes';
+import { fuzzyMatchCustomer } from './customerManager';
+import { parseVoiceItems } from './voiceItemParser';
 
 const API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
 const GEMINI_MODEL = 'gemini-1.5-flash';
@@ -160,9 +162,27 @@ function normalizeParty(value: unknown): Record<string, string> | undefined {
   }
 
   const source = value as Record<string, unknown>;
+  let name = typeof source.name === 'string' ? source.name.trim() : undefined;
+  
+  // Try to fuzzy match customer name if provided
+  if (name) {
+    const matchedCustomer = fuzzyMatchCustomer(name);
+    if (matchedCustomer) {
+      console.log('[VoiceParser] Matched customer from saved database:', matchedCustomer.name);
+      // Use matched customer's full details
+      return {
+        name: matchedCustomer.name,
+        gstin: matchedCustomer.gstin || generateGSTIN(matchedCustomer.name),
+        address: matchedCustomer.address,
+        email: matchedCustomer.email,
+        phone: matchedCustomer.phone,
+      };
+    }
+  }
+
   const normalized = {
-    name: typeof source.name === 'string' ? source.name.trim() : undefined,
-    gstin: typeof source.gstin === 'string' ? source.gstin.trim() : generateGSTIN(typeof source.name === 'string' ? source.name : undefined),
+    name,
+    gstin: typeof source.gstin === 'string' ? source.gstin.trim() : generateGSTIN(name),
     address: typeof source.address === 'string' ? source.address.trim() : undefined,
     email: typeof source.email === 'string' ? source.email.trim() : undefined,
     phone: typeof source.phone === 'string' ? source.phone.trim() : undefined,
@@ -221,8 +241,9 @@ function parseNumber(value: unknown): number {
 }
 
 function mockParse(command: string): VoiceParsedCommand {
-  console.log('[MockParser] Fallback parsing:', command);
+  console.log('[VoiceItemParser] Processing command:', command);
   
+  // Handle remove operations
   if (/(remove|delete).*(last item|previous item)/i.test(command)) {
     return {
       operation: 'remove',
@@ -240,12 +261,15 @@ function mockParse(command: string): VoiceParsedCommand {
     };
   }
 
-  // Extract client/buyer name - multiple patterns
+  // Determine operation type
+  const operation = /(change|update|edit|correct|actually|replace)/i.test(command) ? 'update' : 'append';
+
+  // Extract client/buyer name
   let clientName = 'Client';
   const clientPatterns = [
-    /for\s+([A-Za-z0-9\s&.,]+?)(?:\s+(?:with|at|gst|tax|%|₹)|\.|$)/i,
-    /(?:to|bill to|invoice to)\s+([A-Za-z0-9\s&.,]+?)(?:\.|$)/i,
-    /client\s+(?:is|:)?\s*([A-Za-z0-9\s&.,]+?)(?:\.|$)/i,
+    /for\s+([A-Za-z0-9\s&.,()'-]+?)(?:\s+(?:with|at|gst|tax|%|₹)|\.|$)/i,
+    /(?:to|bill to|invoice to)\s+([A-Za-z0-9\s&.,()'-]+?)(?:\.|$)/i,
+    /client\s+(?:is|:)?\s*([A-Za-z0-9\s&.,()'-]+?)(?:\.|$)/i,
   ];
   for (const pattern of clientPatterns) {
     const match = command.match(pattern);
@@ -255,87 +279,31 @@ function mockParse(command: string): VoiceParsedCommand {
     }
   }
 
-  // Extract quantity and item name together - handle "X [units] of [item]" pattern
-  let qty = 1;
-  let itemName = 'Item';
-  
-  // Comprehensive unit patterns - matches any item name after quantity
-  const unitKeywords = 'packets?|units?|pcs?|pieces?|boxes?|cartons?|items?|cans?|bottles?|jars?|bags?|sets?|bundles?|packs?|trays?|rolls?|reams?|pairs?|dozens?';
-  const qtyItemPattern = new RegExp(`(\\d+)\\s+(?:${unitKeywords})\\s+(?:of\\s+)?([A-Za-z0-9\\s&.,()'-]+?)(?:\\s+(?:of|at|@|for|price|₹|gst|tax|%|,|$))`, 'i');
-  const qtyItemMatch = command.match(qtyItemPattern);
-  
-  if (qtyItemMatch) {
-    qty = parseInt(qtyItemMatch[1], 10);
-    itemName = qtyItemMatch[2].trim();
-    console.log('[MockParser] Matched qty+item pattern:', { qty, itemName });
-  } else {
-    // Fallback: try to extract just the number if no unit keyword found
-    const numberAtStart = command.match(/^(\d+)\s+/i);
-    if (numberAtStart) {
-      qty = parseInt(numberAtStart[1], 10);
-      // Try to get item name after the number
-      const afterNumber = command.substring(numberAtStart[0].length);
-      const itemMatch = afterNumber.match(/^([A-Za-z0-9\s&.,()'-]+?)(?:\s+(?:of|at|@|for|price|₹|gst|tax|%|,|$))/);
-      if (itemMatch) {
-        itemName = itemMatch[1].trim();
-      }
-    }
+  // Parse items using advanced voice item parser
+  const items = parseVoiceItems(command);
+
+  console.log('[VoiceItemParser] Parsed items:', items);
+
+  if (items.length === 0) {
+    // No items found - return basic structure
+    return {
+      operation,
+      buyer: { name: clientName, gstin: generateGSTIN(clientName) },
+      items: [],
+    };
   }
 
-  // Extract unit price - improved patterns for "of X rupees" format
-  let unitPrice = 0;
-  const pricePatterns = [
-    /of\s+(\d+)\s+(?:rupees?|rs|₹)/i,  // "of 10 rupees"
-    /(?:at|@|price|cost|rate)\s+(?:rs|₹|rupees?)?\s*([0-9,]+)/i,
-    /(?:for|each)\s+(?:rs|₹|rupees?)?\s*([0-9,]+)/i,
-    /(?:rupees?|rs|₹)\s+([0-9,]+)/i,  // "rupees 100"
-    /each\s+(?:costs?|is)\s+(?:rs|₹|rupees?)?\s*([0-9,]+)/i,
-  ];
-  for (const pattern of pricePatterns) {
-    const match = command.match(pattern);
-    if (match) {
-      unitPrice = parseNumber(match[1]);
-      if (unitPrice > 0) break;  // Stop if we found a valid price
-    }
-  }
-
-  // Extract GST percentage - improved to handle "X% gst" format
-  let gstPercent = 18;  // Default
-  const gstMatch = command.match(/(\d+(?:\.\d+)?)\s*%?\s*(?:gst|tax|vat|igst|sgst|cgst)/i);
-  if (gstMatch) {
-    gstPercent = parseInt(gstMatch[1], 10);
-    console.log('[MockParser] Found GST:', gstPercent);
-  }
-
-  // Extract discount percentage
-  let discountPercent = 0;
-  const discountMatch = command.match(/(\d+(?:\.\d+)?)\s*%?\s*(?:discount|off|reduction)/i);
-  if (discountMatch) {
-    discountPercent = parseInt(discountMatch[1], 10);
-  }
-
-  // Determine operation type
-  const operation = /(change|update|edit|correct|actually|replace)/i.test(command) ? 'update' : 'append';
-
-  // Calculate item totals
-  const item = calculateItemTotals({
-    description: itemName,
-    qty,
-    unit_price: unitPrice,
-    discount_percent: discountPercent,
-    gst_percent: gstPercent,
-    gst_type: 'IGST',
-    unit: 'pcs',
-    hsn_code: generateHSNCode(itemName),
-  }) as VoiceParsedItem;
-
-  console.log('[MockParser] Final extracted:', { itemName, qty, unitPrice, gstPercent, discountPercent, clientName, operation, hsn: item.hsn_code });
+  // Add HSN codes to all items
+  const itemsWithHSN = items.map(item => ({
+    ...item,
+    hsn_code: generateHSNCode(item.description),
+  }));
 
   return {
     operation,
     buyer: { name: clientName, gstin: generateGSTIN(clientName) },
-    items: [item],
-    target_item_description: operation === 'update' ? itemName : undefined,
+    items: itemsWithHSN,
+    target_item_description: operation === 'update' ? items[0]?.description : undefined,
   };
 }
 

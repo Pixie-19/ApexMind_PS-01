@@ -73,6 +73,46 @@ export function createDefaultInvoice(profile?: { seller?: Partial<Party>; brandi
   };
 }
 
+export function createEmptyInvoice(): Invoice {
+  const emptySeller = normalizeParty({
+    name: '',
+    gstin: '',
+    address: '',
+    email: '',
+    phone: '',
+  }, '');
+
+  const emptyBuyer = normalizeParty({
+    name: '',
+    gstin: '',
+    address: '',
+    email: '',
+    phone: '',
+  }, '');
+
+  const emptyBranding = normalizeBranding({
+    primary_color: INVOICE_DEFAULTS.PRIMARY_COLOR,
+    secondary_color: INVOICE_DEFAULTS.SECONDARY_COLOR,
+    logo_url: '',
+    company_name: '',
+  }, '');
+
+  const items: InvoiceItem[] = [];
+
+  return {
+    invoice_id: generateInvoiceId(),
+    date: new Date().toISOString().split('T')[0],
+    due_date: getFutureDate(INVOICE_DEFAULTS.DUE_DAYS),
+    seller: emptySeller,
+    buyer: emptyBuyer,
+    branding: emptyBranding,
+    items,
+    summary: calculateInvoiceSummary(items),
+    notes: '',
+    terms: '',
+  };
+}
+
 function isItemNormalized(item: Partial<InvoiceItem>): boolean {
   return typeof item.id === 'string'
     && typeof item.description === 'string'
@@ -103,7 +143,7 @@ export function normalizeInvoice(invoice: Partial<Invoice>, previousInvoice?: In
     items,
     summary: calculateInvoiceSummary(items),
     notes: invoice.notes ?? previousInvoice?.notes ?? 'Thank you for your business!',
-    terms: invoice.terms || previousInvoice?.terms || INVOICE_DEFAULTS.PAYMENT_TERMS,
+    terms: invoice.terms !== undefined ? invoice.terms : previousInvoice?.terms ?? INVOICE_DEFAULTS.PAYMENT_TERMS,
   };
 }
 
@@ -205,13 +245,14 @@ function sanitizeVoiceItem(item: VoiceParsedItem): Partial<InvoiceItem> {
 }
 
 function normalizeParty(party: Partial<Party> | undefined, fallbackName: string): Party {
-  const name = party?.name?.trim() || fallbackName;
+  // Only use fallback if name is undefined, not if it's an empty string
+  const name = party?.name !== undefined ? party.name.trim() : fallbackName;
   return {
     name,
-    gstin: party?.gstin?.trim() || generateGSTIN(name),
-    address: party?.address || '',
-    email: party?.email || '',
-    phone: party?.phone || '',
+    gstin: party?.gstin !== undefined ? party.gstin.trim() : generateGSTIN(name),
+    address: party?.address !== undefined ? party.address : '',
+    email: party?.email !== undefined ? party.email : '',
+    phone: party?.phone !== undefined ? party.phone : '',
   };
 }
 
@@ -235,7 +276,7 @@ function normalizeBranding(
   previousSellerName?: string,
   previousCompanyName?: string,
 ): Branding {
-  const nextCompanyName = branding?.company_name?.trim();
+  const nextCompanyName = branding?.company_name !== undefined ? branding.company_name.trim() : undefined;
   const shouldSyncCompanyName =
     !nextCompanyName ||
     (previousSellerName !== undefined && previousCompanyName === previousSellerName && nextCompanyName === previousCompanyName);
@@ -243,7 +284,7 @@ function normalizeBranding(
   return {
     primary_color: branding?.primary_color || INVOICE_DEFAULTS.PRIMARY_COLOR,
     secondary_color: branding?.secondary_color || INVOICE_DEFAULTS.SECONDARY_COLOR,
-    logo_url: branding?.logo_url || '',
+    logo_url: branding?.logo_url !== undefined ? branding.logo_url : '',
     company_name: shouldSyncCompanyName ? sellerName : nextCompanyName,
   };
 }
